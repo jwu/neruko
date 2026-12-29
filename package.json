@@ -1,0 +1,21 @@
+{
+  "name": "neruko",
+  "version": "0.1.0",
+  "description": "A personal agent and reusable project Lead templates built for Pi",
+  "license": "MIT",
+  "repository": "github:jwu/neruko",
+  "scripts": {
+    "test": "node --test",
+    "start": "node neruko.js"
+  },
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "private": true
+}

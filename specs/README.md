@@ -1,0 +1,15 @@
+# 行为契约
+
+| 边界 | 核对内容 |
+| --- | --- |
+| [模板归属](templates.md) | 通用层、项目类型和本仓经验 |
+| [书写规范](authoring.md) | 内容归属、判据、操作步骤和长期维护 |
+| [文风](writing/style.md) | [技术写作](writing/technical-writing.md)、[标点](writing/punctuation.md)、[润色](writing/unslop.md)和[来源](writing/sources.md) |
+| [代码布局](layout.md) | 运行源码、接入层、测试与路径 |
+| [Lead](lead.md) | 角色、交接、候选与独立复核 |
+| [权限](authorization.md) | 谁能执行、哪些内容可出仓 |
+| [对话](conversation.md) | 同一身份、重启和只读工具 |
+| [项目](projects.md) | 持久身份、会话地址与错投防护 |
+| [事件](events.md) | 分流、幂等、漏跑与补发 |
+
+契约记录现有行为、源码入口和能发现退化的样本。操作步骤放在[工作流](../workflows/README.md)。

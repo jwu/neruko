@@ -1,0 +1,18 @@
+# Neruko 研发入口
+
+默认用简体中文。这里维护 Neruko 的程序与研发方式。用户使用说明见 [README](README.md)。[NERUKO.md](NERUKO.md) 是产品运行时人格，研发会话不扮演她。
+
+在仓根启动 Pi，用 [/skill:lead](.agents/skills/lead/SKILL.md) 进入研发 Lead 模式。普通会话按任务选读，不自动接管其他会话。先看工作区和已有证据，保留无关改动。
+
+| 任务 | 契约 | 执行入口 |
+| --- | --- | --- |
+| 初始化其他项目、整理跨仓经验或更新 Lead 模板 | [模板归属](specs/templates.md) | [模板维护](workflows/templates.md) |
+| 编写或复核规范、工作流、角色与入口 | [书写规范](specs/authoring.md)、[文风](specs/writing/style.md) | [维护与走查](workflows/authoring.md) |
+| 新增模块、调整目录或入口 | [代码布局](specs/layout.md) | [验证](workflows/verify.md) |
+| 拆分、委派和独立复核 | [角色与交接](specs/lead.md) | [从需求到交付](workflows/change.md) |
+| 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
+| 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |
+| 订阅、事件、收件箱与提醒 | [事件与时间](specs/events.md) | [验证](workflows/verify.md) |
+| Neruko 向自己的研发 Lead 提需求 | [权限与数据](specs/authorization.md) | [自用演练](workflows/dogfood.md) |
+
+完整入口见 [specs](specs/README.md) 与 [workflows](workflows/README.md)。改骨架后运行 `just check-index`，交付前运行 `just check`。没有 just 时用 `npm test`。

@@ -1,0 +1,52 @@
+name: 缺陷报告
+description: 说明怎样重现问题，以及预期与实际结果的差异。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: 这是公开仓库。请使用虚构项目和脱敏样本，移除密钥、个人对话、真实回报和本机路径。请勿公开提交安全漏洞的利用细节。
+  - type: dropdown
+    id: areas
+    attributes:
+      label: 涉及模块（可多选）
+      description: 不确定可留空。维护者核对后添加模块标签，GitHub 不会自动把选择转成标签。
+      multiple: true
+      options:
+        - "area: host"
+        - "area: sdk"
+        - "area: conversation"
+        - "area: projects"
+        - "area: inbox"
+        - "area: events"
+        - "area: tui"
+        - "area: web"
+        - "area: app"
+        - "area: harness"
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: 复现环境
+      description: 填写版本或提交、操作系统、Node.js 版本和使用入口，未知项可以留空。
+      placeholder: 例如 macOS、Node.js 24、两个终端连接同一 Host
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何重现
+      description: 请给出最少的操作步骤或触发条件。偶发问题请说明发生频率。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 如有报错，只附与问题有关的脱敏片段。
+    validations:
+      required: true

@@ -1,0 +1,46 @@
+name: 功能与改进
+description: 描述希望完成的事，以及怎样判断改动有用。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: 内容将公开。请使用虚构项目和脱敏样本，不要粘贴私人对话、真实回报或凭据。
+  - type: dropdown
+    id: areas
+    attributes:
+      label: 涉及模块（可多选）
+      description: 不确定可留空。维护者核对后添加模块标签，GitHub 不会自动把选择转成标签。
+      multiple: true
+      options:
+        - "area: host"
+        - "area: sdk"
+        - "area: conversation"
+        - "area: projects"
+        - "area: inbox"
+        - "area: events"
+        - "area: tui"
+        - "area: web"
+        - "area: app"
+        - "area: harness"
+    validations:
+      required: false
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 你在什么情况下遇到了什么困难？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望结果
+      description: 用一个具体例子说明怎样才算完成。
+      placeholder: 例如重新进入终端后，向上翻页可以看到更早的消息，当前输入仍然保留。
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 边界情况
+      description: 哪些现有行为需要保留？哪些情况可以单独处理？

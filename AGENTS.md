@@ -10,6 +10,7 @@
 | 编写或复核规范、工作流、角色与入口 | [书写规范](specs/authoring.md)、[文风](specs/writing/style.md) | [维护与走查](workflows/authoring.md) |
 | 设计 TUI、App、WebUI 与核心接口 | [多端分层](specs/layout.md#多端分层) | [验证](workflows/verify.md) |
 | 新增模块、调整目录或入口 | [代码布局](specs/layout.md) | [验证](workflows/verify.md) |
+| 跟踪 GitHub Issue、看板和里程碑 | [研发跟踪](specs/github.md) | [分流与验收](workflows/github.md) |
 | 拆分、委派和独立复核 | [角色与交接](specs/lead.md) | [从需求到交付](workflows/change.md) |
 | 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
 | 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |

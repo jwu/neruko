@@ -28,4 +28,4 @@ Neruko 是一个运行在终端里的个人 AI 助手，帮你在一个对话里
 
 多个终端可以连接同一台机器上的 Neruko。`/quit` 只退出当前终端，本机服务（Host）继续运行。要停止共享服务，在仓根用相同的 `NERUKO_HOME` 运行 `node neruko.js stop`。
 
-[角色设定](NERUKO.md) · [MIT 许可证](LICENSE) · [第三方声明](specs/writing/sources.md)
+[产品路线图](ROADMAP.md) · [角色设定](NERUKO.md) · [MIT 许可证](LICENSE) · [第三方声明](specs/writing/sources.md)

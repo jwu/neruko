@@ -1,0 +1,70 @@
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createConnection } from 'node:net'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { createClient } from './client.js'
+
+// Keep the socket inside a directory that only this OS user can traverse.
+export function endpoint(dir) {
+  if (!process.getuid) throw Error('本机 Host 需要 Unix 域套接字和用户权限检查')
+  const home = realpathSync(dir)
+  let base = join(home, '.host')
+  // Darwin's sockaddr_un has room for 103 bytes plus the terminator.
+  if (Buffer.byteLength(join(base, 'rpc')) > 103) {
+    const key = createHash('sha256').update(home).digest('hex').slice(0, 32)
+    base = `/tmp/neruko-${process.getuid()}-${key}`
+  }
+  try { mkdirSync(base, { mode: 0o700 }) } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
+  const stat = lstatSync(base)
+  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
+    throw Error('Host 通信目录必须由当前用户独占')
+  return join(base, 'rpc')
+}
+
+// Only request size is capped. A response may contain an entire inbox, so let
+// the socket split it into chunks and limit outstanding writes per peer instead.
+export function channel(socket, { server = false } = {}) {
+  const limit = 16 * 1024 * 1024
+  socket.setEncoding('utf8')
+  socket.on('error', () => socket.destroy())
+  return {
+    listen(receive, end) {
+      let parts = [], size = 0
+      socket.once('close', () => end(Error('与 Host 的连接已断开，请重新连接并核对操作结果')))
+      socket.on('data', chunk => {
+        const lines = chunk.split('\n')
+        for (const [index, line] of lines.entries()) {
+          if (socket.destroyed) return
+          size += Buffer.byteLength(line)
+          if (server && size > limit) return socket.destroy()
+          parts.push(line)
+          if (index === lines.length - 1) break
+          try {
+            const frame = JSON.parse(parts.join(''))
+            parts = []
+            size = 0
+            if (!Number.isSafeInteger(frame?.id) || frame.id < 1) return socket.destroy()
+            receive(frame)
+          } catch { return socket.destroy() }
+        }
+      })
+    },
+    send(frame) {
+      if (socket.destroyed || socket.writableEnded) return
+      if (socket.writableLength > limit) return socket.destroy()
+      const data = JSON.stringify(frame) + '\n'
+      if (!server && Buffer.byteLength(data) > limit) throw Error('单个请求不能超过 16 MiB')
+      socket.write(data)
+    },
+    close() { socket.destroy() },
+  }
+}
+
+export async function connect(dir) {
+  const socket = createConnection(endpoint(dir))
+  await once(socket, 'connect')
+  return createClient(channel(socket))
+}

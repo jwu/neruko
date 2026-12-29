@@ -10,7 +10,14 @@
 | --- | --- | --- |
 | 技能、角色、文档 | `just check-index` | [书写规范](../specs/authoring.md)中的标题、链接和步骤格式通过检查。技能发现须在新 Pi 中另验 |
 | 对话、模型工具、CLI | `node --test tests/neruko.test.js` | 重开保留上下文，跨目录启动仍定位仓根，简报不夹带普通回报 |
+| 对话订阅与恢复 | `node --test tests/conversation.test.js` | [可见历史窗口](../specs/conversation.md#提交与观察)、排队、去重、中止和工具输出隔离符合预期 |
+| 交互终端 | `node --test tests/terminal.test.js` | 模拟终端按窗口去重，显示排队与待决变化，同一次失败只提示一次，断线提示重连，退出不触发共享中止 |
+| Host 操作 | `node --test tests/operations.test.js` | 无效参数在写入前被拒绝，模拟 `hc` 阻塞时仍能读取待决列表，同一项目重复启动时复查绑定 |
+| 本机连接与共享服务 | `node --test tests/host.test.js` | 按[生命周期](../specs/layout.md#生命周期与多端一致性)核对并发接入、断开后继续回答、跨进程待决刷新、重启恢复和临时 Host 退出 |
 | 会话发现和消息投递 | `node --test tests/projects.test.js` | [目标变化](../specs/projects.md#联系条件)时拒绝错投 |
 | Webhook、订阅、提醒 | `node --test tests/automation.test.js` | [去重](../specs/events.md#订阅与去重)、鉴权、补发和双连接轮询符合预期 |
 
-4. **核对版本**。验证者运行 `just check`，再核对候选标识。离线测试使用模拟服务，不唤醒真实 Lead。候选变化时确认差异并复验。按[回报要求](../specs/lead.md#回报)列出通过、失败与未测范围。
+4. **走查服务退出条件**。修改 Host 生命周期时，验证者在支持 Unix 域套接字的系统上用临时目录验证。以下命令会写入隔离数据库，管道只验证非交互模式。每次在仓根新开的 shell 中执行 `export NERUKO_HOME=$(mktemp -d)`，确认变量指向新目录再运行命令。若启动失败，记录错误并检查目录权限。
+   - 运行 `printf '/quit\n' | node neruko.js chat`，等一秒后运行 `node neruko.js stop`，应收到已请求停止的提示。
+   - 换一个新目录，将第一条命令改成 `node neruko.js pending`。应得到空列表。等一秒后运行 `node neruko.js stop`，应报告没有运行中的 Host。若仍收到停止回执，核对是否有其他客户端接入，记录进程退出时间。
+5. **核对版本**。验证者运行 `just check`，再核对候选标识。离线测试使用模拟服务，不唤醒真实 Lead。候选变化时确认差异并复验。按[回报要求](../specs/lead.md#回报)列出通过、失败与未测范围。

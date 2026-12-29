@@ -21,8 +21,10 @@ export function inbox(dir, runHerdr) {
     pending: () => db.prepare("SELECT * FROM reports WHERE kind='ask' AND reply IS NULL ORDER BY id").all(),
     recent: () => db.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 20').all(),
     reply(id, body) {
-      if (!body.trim() || !db.prepare("UPDATE reports SET reply=? WHERE id=? AND kind='ask' AND reply IS NULL")
-        .run(body, id).changes) throw Error('请提供待决编号和非空回复')
+      if (typeof body !== 'string' || !body.trim())
+        throw Object.assign(Error('请提供非空回复'), { code: 'invalid_input' })
+      const saved = db.prepare("UPDATE reports SET reply=? WHERE id=? AND kind='ask' AND reply IS NULL").run(body, id)
+      if (!saved.changes) throw Object.assign(Error('该编号已不在待决列表'), { code: 'not_pending' })
     },
     replies(lead) {
       if (!lead) throw Error('用法 replies <Lead>')

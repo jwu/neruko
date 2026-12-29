@@ -2,7 +2,18 @@
 
 ## 启动与配置
 
-使用 Node.js 24 或更新版本，首次运行 `npm ci`，之后运行 `npm start`。默认读取 `~/.pi/agent/models.json` 中 `providers.magpie` 的 `openai-completions` 配置和直接填写的 API key。默认模型为 `codex/gpt-6.3-astra`。可通过 `NERUKO_MODELS` 和 `NERUKO_MODEL` 改用同格式的配置文件和其他模型。
+本机服务（Host）需要 Unix 域套接字和 Node.js 24 或更新版本。首次使用时在仓根运行 `npm ci` 安装依赖。默认读取 `~/.pi/agent/models.json` 中 `providers.magpie` 的 `openai-completions` 配置和直接填写的 API key。默认模型为 `codex/gpt-6.3-astra`。可通过 `NERUKO_MODELS` 和 `NERUKO_MODEL` 改用同格式的配置文件和其他模型。
+
+在仓根运行以下命令。多个终端使用同一数据目录时，共享一个 Host、一段对话和一个收件箱。默认目录是仓根的 `.data/`，已从 Git 排除。要更换目录，可在各终端将 `NERUKO_HOME` 设为同一个绝对路径。
+
+| 操作 | 命令与结果 |
+| --- | --- |
+| 进入对话 | `npm start` 或 `node neruko.js chat` 自动启动或复用本机 Host。输入 `/quit` 只退出当前客户端，Host 继续处理对话和提醒 |
+| 在前台运行服务 | 没有 Host 时运行 `node neruko.js host`，看到进程编号后从另一个终端进入对话 |
+| 执行一次命令 | `node neruko.js pending` 列出全部待决项。若没有 Host，命令会启动临时 Host。客户端都断开且请求处理完后，临时 Host 自动退出。期间有 `chat` 接入则转为常驻 |
+| 停止共享服务 | 确认其他终端不再使用后，运行 `node neruko.js stop`。提示只表示已请求停止，所有客户端都会断开。没有 Host 时此命令报错，不启动服务 |
+
+模型配置由 Host 读取。更换配置或人格后，等原 Host 退出，再用新配置启动。若连接中断，重新运行 `npm start` 并核对操作结果。客户端不会自动重连或重发命令，尤其要先确认 `/send` 是否已经送达。
 
 ## 在新项目启动 Lead
 
@@ -16,7 +27,7 @@
 
 ## 试用
 
-启动后可以直接聊天，输入 `/help` 查看命令，`/quit` 退出。重启后继续同一段对话。下面是一段可以在对话里逐行执行的示例，`demo` 仅用于演示。
+以下虚构示例会写入本地数据库。如需隔离试用，在新开的 shell 中先运行 `export NERUKO_HOME=$(mktemp -d)`，确认变量指向新目录后运行 `npm start`。进入对话后可用 `/help` 查看命令，或逐行输入以下内容。
 
 ```text
 /register demo local /tmp
@@ -27,13 +38,19 @@
 /brief
 ```
 
-用 `/inbox` 查看最近 20 条原始记录。`/reply 1 推迟发布` 保存决定，编号以收件箱为准。`/timers` 查看定时器，`/cancel 1` 按定时器编号取消。`/unsubscribe demo ci.failed` 取消订阅。示例会写入本地数据库，想隔离试用可运行 `NERUKO_HOME=$(mktemp -d) npm start`。
+交互终端会提示待决数量变化。用 `/pending` 查看全部待决项，用 `/inbox` 查看最近 20 条原始记录。`/reply 1 推迟发布` 保存决定，编号以收件箱为准。`/timers` 查看定时器，`/cancel 1` 按定时器编号取消。`/unsubscribe demo ci.failed` 取消订阅。若用了隔离目录，在 `/quit` 后用同一个 shell 运行 `node neruko.js stop`，然后关闭试用的 shell。
 
 ## 五项能力
 
 ### 1. 对话
 
-`pi-durable` 保存会话。模型通过只读工具 `lookup` 按需查询项目、订阅、提醒、待决项和近期回报。`/brief` 整理待决项，`/status` 额外汇总最近 20 条。只有命令能更改配置、启动或联系 Lead。CLI 入口为 `node neruko.js ask '今天有什么事？'`。同一数据目录只允许一个对话进程。
+重新进入交互终端时，显示 `pi-durable` 最近 100 条原始记录中的可见消息。内部记录也占用名额，因此看到的消息可能少于 100 条。当前不支持翻页。
+
+回答过程中，提示行显示生成进度和排队数量。可以继续输入，后续消息排队等待。用 `node neruko.js ask '今天有什么事？'` 单次提问，命令会等待回答。
+
+上一轮模型回答失败时，交互终端会提示一次并继续显示排队数量。如果你等待的请求还在排队，`wait` 会报 `queued_after_failure`，终端会提示请求编号。原请求仍在队列中，无需重发。输入一条新消息即可继续处理。要清空队列，用 `/abort`，这也会中止当前回答，影响所有终端。只想离开时用 `/quit`。
+
+模型通过只读工具 `lookup` 按需查询项目、订阅、提醒、待决项和近期回报。`/brief` 整理全部待决项，空时不调用模型。`/status` 额外汇总最近 20 条回报。只有命令能更改配置、启动或联系 Lead。
 
 ### 2. 项目登记
 
@@ -52,7 +69,7 @@ Herdr 负责发现在线会话，SQLite 保存离线项目和个人偏好。
 
 ### 4. 事件钩
 
-以下命令在另一个终端运行，使用相同的 `NERUKO_HOME`。对话里的斜杠命令通常也可写成 `node neruko.js 命令 参数`。
+以下命令在另一个终端运行，使用相同的 `NERUKO_HOME`。`serve` 和 `watch` 各自独立运行，直接写入收件箱。停止 Host 后这两个进程仍会运行，需分别停止。对话里的斜杠命令通常也可写成 `node neruko.js 命令 参数`。
 
 - `node neruko.js watch blog` 只读监听已绑定会话，转换 `hc.working`、`hc.idle`、`hc.done`、`hc.blocked`、`hc.error`、`hc.turn` 和 `hc.finished`。只接收状态，不读取回复正文。每个项目单独运行，断线或重绑后需重新启动，离线期间的事件不回放。
 - `node neruko.js emit blog ci.failed build-17 '测试失败'` 供本机脚本调用。Webhook 使用相同的事件格式和订阅规则。
@@ -77,10 +94,10 @@ kill "$server"
 
 `/at blog 2027-01-01T09:00:00+08:00 检查发布结果` 创建一次性提醒。`/every blog 3600 检查发布结果` 从现在起按固定秒数重复。`/timers` 显示 UTC 到期时间和毫秒周期。定时器直接写入待决列表，按收件箱编号 `/reply` 可标记处理。不会运行任意命令或自动调用模型。
 
-对话和 `serve` 每秒检查一次。也可用系统调度器运行 `node neruko.js tick`。全部进程退出时不会唤醒机器，下次启动补发到期提醒。同一周期定时器错过多轮只补一条，后续保持原节奏。当前不支持日历 cron 表达式。
+常驻 Host 和 `serve` 每秒检查一次到期提醒。`watch` 仅在启动时检查。也可用系统调度器运行 `node neruko.js tick`。全部进程退出时不会唤醒机器，下次启动补发到期提醒。同一周期定时器错过多轮只补一条，后续保持原节奏。当前不支持日历 cron 表达式。
 
 ## 数据与验证
 
-默认目录 `.data/` 已从 Git 排除。`chat.sqlite` 存储对话，`inbox.sqlite` 存储项目、回报、规则、去重记录和提醒，`writer.sqlite` 用于对话写锁。数据库为本地明文。对话和查询结果会发送给所配置的模型。仅供同一可信用户使用，项目名不提供身份认证。
+`chat.sqlite` 存储对话，`inbox.sqlite` 存储项目、回报、规则、去重记录和提醒，`writer.sqlite` 用于对话写锁。数据库为本地明文。对话和查询结果会发送给所配置的模型。Host 只通过本机私有套接字接受连接，不支持远程客户端。同一系统用户下能连接的程序都能读取共享对话、联系 Lead 和停止服务。只在可信账户下运行，项目名不提供身份认证。
 
 `npm test` 使用隔离目录、模拟模型和本地 HTTP 服务。Herdr 启动与发信使用模拟命令，不会联系实际项目。

@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { persona } from './paths.js'
+import { conversation } from './conversation.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context'
 import { createModels, createProvider } from '@earendil-works/pi-ai'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
-import { AssistantEntry, Harness, createRegistry, defineExtension, defineTool } from '@earendil-works/pi-durable'
+import { Harness, createRegistry, defineExtension, defineTool } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 
 export async function openAgent(dir, box) {
@@ -45,19 +46,7 @@ export async function openAgent(dir, box) {
     const root = await harness.root(ctx)
     await root.configure({ instructions, model: { provider, modelId }, tools: [lookup], maxTurns: 8 }, ctx)
     await harness.resume(ctx)
-    return {
-      async ask(content) {
-        const submission = await root.submit({ type: 'input', content }, ctx)
-        const result = await submission.wait(ctx)
-        if (result.status !== 'done' || result.type !== 'input')
-          throw Error('对话未完成 ' + JSON.stringify(result.reason))
-        const answer = await root.commit(tx => tx.entry(AssistantEntry, result.answer), ctx)
-        const reply = answer.model.flatMap(message => message.content).filter(part => part.type === 'text').map(part => part.text).join('')
-        if (!reply) throw Error('模型没有返回文字')
-        return reply
-      },
-      close: () => harness.close(ctx),
-    }
+    return conversation(harness, root)
   } catch (error) {
     await harness.close(ctx)
     throw error

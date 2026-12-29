@@ -24,6 +24,8 @@ Neruko 是一个运行在终端里的个人 AI 助手，帮你在一个对话里
 
 ## 开始使用
 
-安装 Node.js 24 或更新版本，按[使用指南](GUIDE.md)配置模型。首次运行 `npm ci` 安装依赖，之后用 `npm start` 启动。
+在支持 Unix 域套接字的系统上安装 Node.js 24 或更新版本，按[使用指南](GUIDE.md)配置模型。在仓根运行 `npm ci` 安装依赖，再用 `npm start` 进入对话。
+
+多个终端可以连接同一台机器上的 Neruko。`/quit` 只退出当前终端，本机服务（Host）继续运行。要停止共享服务，在仓根用相同的 `NERUKO_HOME` 运行 `node neruko.js stop`。
 
 [角色设定](NERUKO.md) · [MIT 许可证](LICENSE) · [第三方声明](specs/writing/sources.md)

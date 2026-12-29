@@ -1,0 +1,202 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, symlinkSync, unlinkSync, existsSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { connect, endpoint } from '../src/local.js'
+import { inbox } from '../src/core/inbox.js'
+
+function sandbox(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'neruko-host-'))
+  const env = { ...process.env, NERUKO_HOME: dir, NERUKO_MODEL: 'mock', NERUKO_MODELS: join(dir, 'models.json') }
+  const run = (...args) => promisify(execFile)(process.execPath, ['neruko.js', ...args], { env, timeout: 5000 })
+  const clients = []
+  async function client() {
+    const c = await connect(dir)
+    clients.push(c)
+    return c
+  }
+  async function start() {
+    const child = spawn(process.execPath, ['neruko.js', 'host'], { env })
+    const exit = once(child, 'exit')
+    t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill() })
+    await Promise.race([once(child.stdout, 'data'), exit.then(() => { throw Error('Host 启动失败') })])
+    return { exit }
+  }
+  t.after(async () => {
+    for (const c of clients) c.close()
+    try { await run('stop') } catch {}
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { dir, env, client, run, start }
+}
+
+function until(watch, condition) {
+  if (condition(watch.value)) return Promise.resolve(watch.value)
+  return new Promise(resolve => watch.start(value => { if (condition(value)) resolve(value) }))
+}
+
+test('同一 Host 中途接入、停止观察、排队和按编号恢复，重启不丢答复', { timeout: 15000 }, async t => {
+  const { dir, env, client, run, start } = sandbox(t)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let count = 0
+  const model = createServer(async (req, res) => {
+    req.resume()
+    const index = ++count
+    if (index === 1) { entered.resolve(); await release.promise }
+    const chunk = { id: 'test', object: 'chat.completion.chunk', model: 'mock', created: 1,
+      choices: [{ index: 0, delta: { role: 'assistant', content: `答案${index}` }, finish_reason: 'stop' }] }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  t.after(() => { release.resolve(); model.close(); model.closeAllConnections() })
+  const magpie = { api: 'openai-completions', apiKey: 'mock-secret', baseUrl: `http://127.0.0.1:${model.address().port}/v1`,
+    models: [{ id: 'mock', name: 'mock', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
+  writeFileSync(env.NERUKO_MODELS, JSON.stringify({ providers: { magpie } }))
+  const { exit } = await start()
+  const a = await client(), b = await client()
+  assert.equal(statSync(endpoint(dir)).mode & 0o077, 0)
+  await assert.rejects(run('host'), /已有对话写入者/)
+  const input = { requestId: 'device-a-1', text: '/send demo 仅作文本' }
+  const first = await a.submit(input)
+  await entered.promise
+  const view = await b.watchConversation()
+  assert.equal(view.value.running, true)
+  assert.equal(view.value.entries.at(-1).text, input.text)
+  assert.deepEqual(await b.submit(input), first)
+  const second = await b.submit({ text: input.text })
+  assert.notEqual(first.submissionId, second.submissionId)
+  await until(view, value => value.queued === 1)
+  view.stop()
+  a.close(); b.close()
+  release.resolve()
+  const c = await client()
+  assert.deepEqual(await c.wait(second.submissionId), { text: '答案2' })
+  assert.equal(count, 2)
+  const done = await c.watchConversation()
+  assert.deepEqual(done.value.entries.map(e => e.text), [input.text, '答案1', input.text, '答案2'])
+  assert.doesNotMatch(JSON.stringify(done.value), /mock-secret|pi\.live|lookup/)
+  await run('stop')
+  assert.ok(await done.closed instanceof Error)
+  assert.deepEqual(await exit, [0, null])
+  await start()
+  const d = await client()
+  assert.deepEqual(await d.submit(input), first)
+  assert.equal((await d.wait(first.submissionId)).text, '答案1')
+  assert.equal(count, 2)
+})
+
+test('临时目录并发自动启动，退出终端后仍观察外部写入和另一端回复', { timeout: 12000 }, async t => {
+  const { dir, env, client, run } = sandbox(t)
+  async function chat() {
+    const child = spawn(process.execPath, ['neruko.js', 'chat'], { env })
+    const exit = once(child, 'exit')
+    child.stdin.end('/quit\n')
+    assert.deepEqual(await exit, [0, null])
+  }
+  await Promise.all([chat(), chat()])
+  const a = await client(), b = await client()
+  assert.deepEqual(await a.call('attach'), await b.call('attach'))
+  const watch = await a.watchInbox()
+  assert.deepEqual(watch.value, [])
+  const box = inbox(dir)
+  const id = box.report('demo', 'ask', '今天？')
+  box.close()
+  await until(watch, rows => rows[0]?.id === id)
+  const outcomes = await Promise.allSettled([a, b].map((c, i) => c.call('reply', { id, body: String(i) })))
+  assert.equal(outcomes.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(outcomes.find(r => r.reason).reason.code, 'not_pending')
+  await until(watch, rows => !rows.length)
+  watch.stop()
+  await a.call('pending')
+  const other = inbox(dir)
+  const later = other.report('demo', 'ask', '明天？')
+  other.close()
+  const rejoined = await b.watchInbox()
+  assert.equal(rejoined.value[0].id, later)
+  await a.call('reply', { id: later, body: '好' })
+  await until(rejoined, rows => !rows.length)
+  await assert.rejects(a.call('constructor'), { code: 'forbidden' })
+  await assert.rejects(a.call('send', { project: 'demo' }), { code: 'invalid_input' })
+  assert.equal((await run('brief')).stdout.trim(), '没有待你拍板的事。')
+  assert.equal(JSON.parse((await run('replies', 'demo')).stdout).length, 2)
+})
+
+test('独立 tick 返回补发编号，临时 Host 自动退出', { timeout: 6000 }, async t => {
+  const { dir, run } = sandbox(t)
+  const box = inbox(dir)
+  box.registry.register('demo', 'local', '/tmp')
+  box.schedule('demo', 1, 0, '过期提醒')
+  box.close()
+  assert.deepEqual(JSON.parse((await run('tick')).stdout), [1])
+  await new Promise((resolve, reject) => {
+    const poll = setInterval(() => {
+      try { statSync(endpoint(dir)) } catch (error) {
+        clearInterval(poll)
+        if (error.code === 'ENOENT') resolve()
+        else reject(error)
+      }
+    }, 30)
+    t.after(() => clearInterval(poll))
+  })
+})
+
+test('单个待决列表超过发送积压限制时仍可订阅、读取和回复', { timeout: 15000 }, async t => {
+  const { dir, start, client } = sandbox(t)
+  const box = inbox(dir)
+  const body = 'a'.repeat(9 * 1024 * 1024)
+  const id = box.report('demo', 'ask', body)
+  box.report('demo', 'ask', body)
+  box.report('demo', 'ask', body)
+  box.close()
+  const { exit } = await start()
+  const c = await client()
+  assert.equal((await c.call('pending')).length, 3)
+  const watch = await c.watchInbox()
+  assert.equal(watch.value[1].body.length, body.length)
+  assert.deepEqual(await c.call('reply', { id, body: 'yes' }), { id })
+  await until(watch, rows => rows.length === 2)
+  // Stop reading after the first bytes so the Host cannot drain this socket.
+  const slow = createConnection(endpoint(dir))
+  t.after(() => slow.destroy())
+  slow.on('error', () => slow.destroy())
+  slow.write(JSON.stringify({ id: 1, method: 'watchInbox', params: {} }) + '\n')
+  await once(slow, 'readable')
+  await c.call('shutdown')
+  assert.deepEqual(await exit, [0, null])
+})
+
+test('数据目录软链改指后，旧 Host 仍在原写锁目录打开对话', { timeout: 10000 }, async t => {
+  const { dir, env, start } = sandbox(t)
+  const a = join(dir, 'a'), b = join(dir, 'b'), link = join(dir, 'home')
+  mkdirSync(a); mkdirSync(b); symlinkSync(a, link)
+  env.NERUKO_HOME = link
+  const magpie = { api: 'openai-completions', apiKey: 'fake', baseUrl: 'http://127.0.0.1:1/v1',
+    models: [{ id: 'mock', name: 'mock', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
+  writeFileSync(env.NERUKO_MODELS, JSON.stringify({ providers: { magpie } }))
+  const { exit } = await start()
+  const c = await connect(link)
+  try {
+    unlinkSync(link); symlinkSync(b, link)
+    await c.watchConversation()
+    assert.ok(existsSync(join(a, 'chat.sqlite')))
+    assert.ok(!existsSync(join(b, 'chat.sqlite')))
+    await c.call('shutdown')
+    await exit
+  } finally { c.close() }
+})
+
+test('SDK 不加载 Node 或运行时，终端只依赖终端库', () => {
+  const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8')
+  assert.doesNotMatch(source('client'), /\bimport\b/)
+  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!node:readline)/)
+})

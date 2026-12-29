@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 
 export function hc(...args) {
-  return JSON.parse(execFileSync('hc', args, { encoding: 'utf8', timeout: 75000, maxBuffer: 8 << 20 }))
+  return JSON.parse(execFileSync('hc', args, { encoding: 'utf8', timeout: 75000, maxBuffer: 8 << 20, stdio: 'pipe' }))
 }
 
 // A snapshot establishes identity. Never treat its current status as a new event.

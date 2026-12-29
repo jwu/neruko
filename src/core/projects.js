@@ -1,6 +1,18 @@
 import { isAbsolute } from 'node:path'
 
+export class ProjectError extends Error {}
+
+export function validProjectName(value) {
+  return typeof value === 'string' && /^[a-z0-9_][a-z0-9_.-]{0,62}$/i.test(value)
+}
+
+export function validAddress(value) {
+  return typeof value === 'string' && /^(?:[a-z0-9_][a-z0-9_.-]*\/)?[a-z0-9_-]+$/i.test(value)
+}
+
 function location({ address, cwd }) {
+  if (!validAddress(address) || typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0'))
+    throw new ProjectError('Herdr 会话位置无效')
   return { machine: address.includes('/') ? address.split('/')[0] : 'local', cwd }
 }
 
@@ -9,37 +21,52 @@ export function projects(db, run) {
     name TEXT PRIMARY KEY, machine TEXT NOT NULL, cwd TEXT NOT NULL, address TEXT UNIQUE
   )`)
   const list = () => db.prepare('SELECT * FROM projects ORDER BY name').all()
+  const find = name => db.prepare('SELECT * FROM projects WHERE name=?').get(name)
   function get(name) {
-    const project = db.prepare('SELECT * FROM projects WHERE name=?').get(name)
-    if (!project) throw Error('项目未登记')
+    const project = find(name)
+    if (!project) throw new ProjectError('项目未登记')
     return project
   }
   function discover() {
     return run('ls', '--json').terminals.filter(t => t.agent === 'pi' && t.state === 'live')
-      .map(t => ({ address: t.address, ...location(t), status: t.status }))
+      .map(t => ({ address: t.address, ...location(t),
+        status: ['idle', 'working', 'done', 'blocked', 'error'].includes(t.status) ? t.status : null }))
+  }
+  function validate(name, machine, cwd) {
+    if (![name, machine].every(validProjectName) || !cwd || !isAbsolute(cwd))
+      throw new ProjectError('用法 register <项目> <local 或机器名> <绝对路径>')
   }
   function register(name, machine, cwd, address = null) {
-    if (![name, machine].every(x => typeof x === 'string' && /^[a-z0-9_][a-z0-9_.-]{0,62}$/i.test(x)) || !cwd || !isAbsolute(cwd))
-      throw Error('用法 register <项目> <local 或机器名> <绝对路径>')
+    validate(name, machine, cwd)
     db.prepare(`INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(name) DO UPDATE SET
       machine=excluded.machine,cwd=excluded.cwd,address=excluded.address`).run(name, machine, cwd, address)
     return get(name)
   }
   function adopt(name, address) {
+    const previous = find(name)
     const target = discover().find(t => t.address === address)
-    if (!target) throw Error('未找到在线 Pi 会话')
-    return register(name, target.machine, target.cwd, address)
+    if (!target) throw new ProjectError('未找到在线 Pi 会话')
+    validate(name, target.machine, target.cwd)
+    const saved = previous
+      ? db.prepare(`UPDATE projects SET machine=?,cwd=?,address=?
+          WHERE name=? AND machine=? AND cwd=? AND address IS ? RETURNING *`)
+        .get(target.machine, target.cwd, address, name, previous.machine, previous.cwd, previous.address)
+      : db.prepare('INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *')
+        .get(name, target.machine, target.cwd, address)
+    if (!saved) throw new ProjectError('项目绑定已改变，请重新核对')
+    return saved
   }
   function lead(name, message) {
     const p = get(name)
     const target = p.address && discover().find(t => t.address === p.address)
     const current = get(name)
     if (current.address !== p.address || current.machine !== p.machine || current.cwd !== p.cwd)
-      throw Error('项目绑定已改变，请重新核对')
-    if (target && (target.machine !== p.machine || target.cwd !== p.cwd)) throw Error('会话位置变化，请重新绑定')
+      throw new ProjectError('项目绑定已改变，请重新核对')
+    if (target && (target.machine !== p.machine || target.cwd !== p.cwd)) throw new ProjectError('会话位置变化，请重新绑定')
     if (message !== undefined) {
-      if (!target || !message.trim()) throw Error('先用 start 启动 Lead 或用 adopt 绑定，再发送非空消息')
-      return run('send', '--json', '--', p.address, message)
+      if (!target || !message.trim()) throw new ProjectError('先用 start 启动 Lead 或用 adopt 绑定，再发送非空消息')
+      run('send', '--json', '--', p.address, message)
+      return { address: p.address, sent: true }
     }
     if (target) return target
     const remote = p.machine === 'local' ? [] : ['--on', p.machine]
@@ -48,13 +75,13 @@ export function projects(db, run) {
       ? ['/usr/bin/env', `PATH=${process.env.PATH}`, 'pi'] : ['pi']
     const started = run('run', '--json', '--bg', '--no-parent', ...remote, '--cwd', p.cwd,
       '--label', `neruko.project=${name}`, '--', ...launcher, '/skill:lead')
-    if (!started.address) throw Error('Herdr 未返回地址')
+    if (!started.address) throw new ProjectError('Herdr 未返回地址')
     if (location(started).machine !== p.machine || started.cwd !== p.cwd)
-      throw Error(`启动位置与登记不符，未绑定 ${started.address}，请核对实际进程`)
+      throw new ProjectError(`启动位置与登记不符，未绑定 ${started.address}，请核对实际进程`)
     const updated = db.prepare(`UPDATE projects SET address=?
       WHERE name=? AND machine=? AND cwd=? AND address IS ?`)
       .run(started.address, name, p.machine, p.cwd, p.address)
-    if (!updated.changes) throw Error(`项目绑定已改变，未绑定 ${started.address}，请核对实际进程`)
+    if (!updated.changes) throw new ProjectError(`项目绑定已改变，未绑定 ${started.address}，请核对实际进程`)
     return { ...p, address: started.address }
   }
   function self(cwd) {
@@ -62,7 +89,7 @@ export function projects(db, run) {
     db.prepare("INSERT INTO projects(name,machine,cwd) VALUES (?,'local',?) ON CONFLICT(name) DO NOTHING").run(name, cwd)
     const existing = get(name)
     if (existing.machine !== 'local' || existing.cwd !== cwd)
-      throw Error('neruko-dev 已指向其他位置，请先核对 projects')
+      throw new ProjectError('neruko-dev 已指向其他位置，请先核对 projects')
     return existing
   }
   return { list, get, discover, register, adopt, lead, self }

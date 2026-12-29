@@ -1,0 +1,103 @@
+import { isAbsolute } from 'node:path'
+import { Worker } from 'node:worker_threads'
+import { ProjectError, validAddress, validProjectName } from '../core/projects.js'
+import { root } from '../paths.js'
+
+class OperationError extends Error {
+  constructor(code, message) { super(message); this.code = code }
+}
+const invalid = message => new OperationError('invalid_input', message)
+const text = value => typeof value === 'string' && value.trim() && !value.includes('\0')
+const fields = {
+  project: validProjectName, machine: validProjectName, address: validAddress,
+  cwd: value => text(value) && isAbsolute(value),
+  lead: text, body: text, text,
+  kind: value => ['info', 'ask'].includes(value),
+  id: value => Number.isSafeInteger(value) && value > 0,
+  topic: value => text(value) && /^[a-z][a-z0-9._-]{0,79}$/.test(value),
+  iso: value => text(value) && Number.isFinite(Date.parse(value)),
+  periodMs: value => Number.isSafeInteger(value) && value >= 1000,
+}
+
+// Keep blocking hc calls and their binding checks on the same worker connection.
+function external(dir, method, params) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./project-worker.js', import.meta.url), {
+      workerData: { dir, method, ...params },
+    })
+    const failed = () => reject(new OperationError('operation_failed', 'Herdr 操作失败，请核对会话状态'))
+    let response
+    worker.once('message', value => { response = value })
+    worker.once('error', failed)
+    worker.once('exit', code => {
+      if (code || !response) return failed()
+      if ('result' in response) resolve(response.result)
+      else if (response.problem) reject(invalid(response.problem))
+      else failed()
+    })
+  })
+}
+
+// The socket layer authenticates the local user. No caller-supplied permissions.
+export function operations(dir, box) {
+  const starts = new Map()
+  async function start(params) {
+    const { project } = params
+    const previous = starts.get(project) ?? Promise.resolve()
+    const current = previous.catch(() => {}).then(() => external(dir, 'start', params))
+    starts.set(project, current)
+    try { return await current } finally {
+      if (starts.get(project) === current) starts.delete(project)
+    }
+  }
+  const handlers = new Map(Object.entries({
+    self: [[], () => box.registry.self(root)],
+    projects: [[], box.registry.list],
+    discover: [[], () => external(dir, 'discover', {})],
+    register: [['project', 'machine', 'cwd'], p => box.registry.register(p.project, p.machine, p.cwd)],
+    adopt: [['project', 'address'], p => external(dir, 'adopt', p)],
+    start: [['project'], start],
+    send: [['project', 'text'], p => external(dir, 'send', p)],
+    subscriptions: [[], box.subscriptions],
+    subscribe: [['project', 'topic', 'kind'], p => box.subscribe(p.project, p.topic, p.kind)],
+    unsubscribe: [['project', 'topic'], p => box.unsubscribe(p.project, p.topic)],
+    emit: [['project', 'topic', 'id', 'body'], p => box.emit(p)],
+    timers: [[], box.timers],
+    cancel: [['id'], p => box.cancel(p.id)],
+    tick: [[], () => box.tick()],
+    at: [['project', 'iso', 'body'], p => box.schedule(p.project, Date.parse(p.iso), 0, p.body)],
+    every: [['project', 'periodMs', 'body'], p => {
+      const due = Date.now() + p.periodMs
+      if (!Number.isFinite(new Date(due).getTime())) throw invalid('提醒时间超出范围')
+      return box.schedule(p.project, due, p.periodMs, p.body)
+    }],
+    pending: [[], box.pending],
+    recent: [[], box.recent],
+    reply: [['id', 'body'], p => {
+      box.reply(p.id, p.body)
+      return { id: p.id }
+    }],
+    report: [['lead', 'kind', 'body'], p => box.report(p.lead, p.kind, p.body)],
+    replies: [['lead'], p => box.replies(p.lead)],
+  }))
+  return async (method, params = {}) => {
+    if (!handlers.has(method)) throw new OperationError('forbidden', '不允许该操作')
+    const [keys, run] = handlers.get(method)
+    if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).some(k => !keys.includes(k)))
+      throw invalid('操作参数无效')
+    const input = {}
+    for (const key of keys) {
+      if (method === 'subscribe' && key === 'kind' && !Object.hasOwn(params, key)) continue
+      const value = params[key]
+      const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 : fields[key](value)
+      if (!Object.hasOwn(params, key) || !valid) throw invalid(`参数 ${key} 无效`)
+      input[key] = value
+    }
+    try { return await run(input) } catch (error) {
+      if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
+      if (error instanceof OperationError) throw error
+      if (error instanceof ProjectError) throw invalid(error.message)
+      throw new OperationError('operation_failed', '操作失败，请检查本地服务')
+    }
+  }
+}

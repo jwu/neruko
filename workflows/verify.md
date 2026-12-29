@@ -21,3 +21,4 @@
    - 运行 `printf '/quit\n' | node neruko.js chat`，等一秒后运行 `node neruko.js stop`，应收到已请求停止的提示。
    - 换一个新目录，将第一条命令改成 `node neruko.js pending`。应得到空列表。等一秒后运行 `node neruko.js stop`，应报告没有运行中的 Host。若仍收到停止回执，核对是否有其他客户端接入，记录进程退出时间。
 5. **核对版本**。验证者运行 `just check`，再核对候选标识。离线测试使用模拟服务，不唤醒真实 Lead。候选变化时确认差异并复验。按[回报要求](../specs/lead.md#回报)列出通过、失败与未测范围。
+6. **核对提交消息**。需要提交时，提交者在仓根运行 `git diff --cached`，对照暂存内容检查[英文标题和正文](../specs/writing/technical-writing.md#git-提交消息)。合并或压缩提交时，也要核对自动带入的标题和正文。

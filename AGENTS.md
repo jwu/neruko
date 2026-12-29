@@ -1,6 +1,6 @@
 # Neruko 研发入口
 
-默认用简体中文。这里维护 Neruko 的程序与研发方式。用户使用说明见 [README](README.md)。[NERUKO.md](NERUKO.md) 是产品运行时人格，研发会话不扮演她。
+默认用简体中文。[Git 提交消息](specs/writing/technical-writing.md#git-提交消息)的标题和正文使用英文。这里维护 Neruko 的程序与研发方式。用户使用说明见 [README](README.md)。[NERUKO.md](NERUKO.md) 是产品运行时人格，研发会话不扮演她。
 
 在仓根启动 Pi，用 [/skill:lead](.agents/skills/lead/SKILL.md) 进入研发 Lead 模式。普通会话按任务选读，不自动接管其他会话。先看工作区和已有证据，保留无关改动。
 

@@ -17,6 +17,11 @@ doctor:
 dev:
     npm start
 
+# 预览对话气泡，不连接 Host 或改动个人配置
+[positional-arguments]
+bubbles *args:
+    @node scripts/bubbles.js "$@"
+
 # 登记本仓研发项目，不启动会话
 self:
     node neruko.js self

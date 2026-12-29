@@ -3,6 +3,7 @@ import { fork } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defaultHome } from './paths.js'
 import { connect } from './local.js'
+import { terminalTheme } from './terminal-settings.js'
 import { runTerminal } from './terminal.js'
 
 // Fork only before any user operation. A lost reply must never replay a send.
@@ -56,7 +57,7 @@ async function main() {
       return
     }
     if (command === 'chat') await client.call('attach')
-    await runTerminal(client, command, args)
+    await runTerminal(client, command, args, () => terminalTheme(dir))
   } finally { client.close() }
 }
 

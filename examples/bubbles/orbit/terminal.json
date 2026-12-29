@@ -1,0 +1,11 @@
+{
+  "theme": "one-dark",
+  "colors": {
+    "user": "#61AFEF",
+    "neruko": "#C678DD"
+  },
+  "bubbles": {
+    "user": "rounded",
+    "neruko": "rail"
+  }
+}

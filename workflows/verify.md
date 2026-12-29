@@ -11,7 +11,7 @@
 | 技能、角色、文档 | `just check-index` | [书写规范](../specs/authoring.md)中的标题、链接和步骤格式通过检查。技能发现须在新 Pi 中另验 |
 | 对话、模型工具、CLI | `node --test tests/neruko.test.js` | 重开保留上下文，跨目录启动仍定位仓根，简报不夹带普通回报 |
 | 对话订阅与恢复 | `node --test tests/conversation.test.js` | [可见历史窗口](../specs/conversation.md#提交与观察)、排队、去重、中止和工具输出隔离符合预期 |
-| 交互终端 | `node --test tests/terminal.test.js` | 模拟终端按窗口去重，显示排队与待决变化，同一次失败只提示一次，断线提示重连，退出不触发共享中止 |
+| 交互终端 | `node --test tests/terminal.test.js tests/terminal-screen.test.js` | 全屏模式检查左右布局、固定输入行、缩放、草稿和退出恢复。逐行模式按窗口去重，显示排队与待决变化，同一次失败只提示一次，断线提示重连，退出不触发共享中止 |
 | Host 操作 | `node --test tests/operations.test.js` | 无效参数在写入前被拒绝，模拟 `hc` 阻塞时仍能读取待决列表，同一项目重复启动时复查绑定 |
 | 本机连接与共享服务 | `node --test tests/host.test.js` | 按[生命周期](../specs/layout.md#生命周期与多端一致性)核对并发接入、断开后继续回答、跨进程待决刷新、重启恢复和临时 Host 退出 |
 | 会话发现和消息投递 | `node --test tests/projects.test.js` | [目标变化](../specs/projects.md#联系条件)时拒绝错投 |

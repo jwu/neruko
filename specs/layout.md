@@ -6,7 +6,9 @@
 | --- | --- |
 | [neruko.js](../neruko.js) | 兼容原来的 Node 启动命令，只加载 CLI |
 | [src/cli.js](../src/cli.js) | 选择启动方式，连接或启动 Host，分派独立事件进程 |
-| [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，显示对话和待决变化 |
+| [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
+| [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
+| [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅已加载的消息与退出清理 |
 | [src/client.js](../src/client.js)、[src/local.js](../src/local.js) | 前者管理请求和订阅，后者通过本机 Unix 域套接字传输逐行 JSON |
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
 | [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和只读工具，后者提交对话、等待回答并筛选可见记录 |
@@ -18,6 +20,16 @@
 从入口向核心传入外部能力。比如[项目工作线程](../src/host/project-worker.js)将 [hc](../src/adapters/herdr.js) 传给[项目路由](../src/core/projects.js)，项目路由决定何时发信，测试可直接替换命令执行器。核心模块不导入 CLI，也不直接启动外部进程。
 
 [路径定义](../src/paths.js)从模块位置确定仓根，默认数据仍在仓根的 `.data/`，人格仍在 `NERUKO.md`，`/self` 登记仓根。`NERUKO_HOME` 只覆盖数据目录。从其他目录调用根入口时，上述位置保持不变。检查方法见[验证流程](../workflows/verify.md)。
+
+## 配置与扩展
+
+新增功能遵循[产品核心原则](../ROADMAP.md#核心原则)。评审时核对以下行为。
+
+- **默认可用**。明确区分运行所需的凭据、连接信息和可选偏好。省略偏好时使用默认行为。缺少必要授权时说明原因，配置不能代替授权。
+- **允许局部覆盖**。用户只需写下希望改变的值。未指定的项沿用所选预设或内置默认值，删除覆盖后恢复继承。多处可设置同一项时，说明优先级和生效范围。
+- **保留扩展空间**。按职责隔离可替换的部分。新增同类选项时，旧配置仍有效，调用方无需按每个选项分别处理。先用具体需求验证扩展方式，再决定是否需要公开接口。
+
+以终端主题设计为例，客户端负责把界面用途映射到颜色。只改开屏标志的前景色时，正文和提示符沿用原有颜色，终端背景保持不变。删除该设置后，标志恢复所选预设或内置默认的颜色。新增配色无需修改 Host、对话记录或项目权限。主题按终端色深选择前景色，无色模式优先于单项覆盖，见[终端测试](../tests/terminal.test.js)。
 
 ## 多端分层
 

@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 初始化其他项目、整理跨仓经验或更新 Lead 模板 | [模板归属](specs/templates.md) | [模板维护](workflows/templates.md) |
 | 编写或复核规范、工作流、角色与入口 | [书写规范](specs/authoring.md)、[文风](specs/writing/style.md) | [维护与走查](workflows/authoring.md) |
+| 设计新功能、配置项与扩展方式 | [核心原则](ROADMAP.md#核心原则)、[配置与扩展](specs/layout.md#配置与扩展) | [从需求到交付](workflows/change.md) |
 | 设计 TUI、App、WebUI 与核心接口 | [多端分层](specs/layout.md#多端分层) | [验证](workflows/verify.md) |
 | 新增模块、调整目录或入口 | [代码布局](specs/layout.md) | [验证](workflows/verify.md) |
 | 跟踪 GitHub Issue、看板和里程碑 | [研发跟踪](specs/github.md) | [分流与验收](workflows/github.md) |

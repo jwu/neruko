@@ -15,6 +15,85 @@
 
 模型配置由 Host 读取。更换配置或人格后，等原 Host 退出，再用新配置启动。若连接中断，重新运行 `npm start` 并核对操作结果。客户端不会自动重连或重发命令，尤其要先确认 `/send` 是否已经送达。
 
+## 终端偏好
+
+要单独启用 One Dark，在仓根的 `.data/terminal.json` 中设置 `theme`。如果设置了 `NERUKO_HOME`，文件位于该目录下。已有文件时只修改需要的字段。
+
+```json
+{ "theme": "one-dark" }
+```
+
+用 `/quit` 退出后，在仓根运行 `just dev` 或 `npm start` 重新进入。无需重启 Host。偏好只在交互式聊天启动时读取，管道和一次性命令跳过此文件。
+
+默认主题 `system` 沿用终端前景色。`one-dark` 使用 [One Dark](https://github.com/atom/one-dark-syntax/blob/master/styles/colors.less) 配色，保留原有背景、正文和输入内容的颜色。真彩终端显示指定 RGB，256 色和基础色终端使用近似色。选择 `mono`、设置非空的 `NO_COLOR` 或终端无颜色支持时，不输出主题颜色。
+
+要把标志改成红色并保留其余 One Dark 配色，只覆盖 `colors.logo`。
+
+```json
+{
+  "theme": "one-dark",
+  "colors": { "logo": "#E06C75" }
+}
+```
+
+| `colors` 下的字段 | 用途 | One Dark |
+| --- | --- | --- |
+| `logo` | 开屏标志 | `#C678DD` |
+| `neruko` | Neruko 名称、回答标签与气泡边框 | `#C678DD` |
+| `user` | 用户气泡边框与输入提示符 | `#61AFEF` |
+| `info` | 回答中、无待决项 | `#56B6C2` |
+| `warning` | 排队和待决提醒 | `#E5C07B` |
+| `error` | 回答失败提示 | `#E06C75` |
+
+颜色可写成 `#RRGGBB`，也可引用终端的 `black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`white`。设置 `default` 会沿用终端前景色，删除该字段会恢复所选主题的颜色。顶层的 `"logo": false` 只隐藏标志。
+
+文件缺失时使用默认设置。文件无法读取或解析时会提示并使用默认设置。已知字段的值无效时，只对相应项回退。
+
+### 对话气泡
+
+在 `bubbles` 中设置 `"namePosition": "border"`，可像 `just bubbles petal` 一样把 Neruko 的名字放在圆角或方角气泡的上边框，正文从框内第一行开始。删除该项或改为 `"inline"`，名字会回到正文前。使用 `border` 时，如果没有边框或窗口窄于 14 列，名字会回到正文前。
+
+要让 `▐ Neruko:` 和回答首行并排，后续行不带色条，在 `bubbles` 中设置 `"neruko": "plain"`、`"namePosition": "inline"` 和 `"heading": "▐ Neruko:"`。
+
+全屏聊天的底部输入框显示 `>`。使用 `"user": "rail"` 时，`userRail` 可选 `▐`（默认，填右半格）、`▌`（填左半格）或 `>`。已发送的消息默认靠右，Neruko 的回答靠左。在 `bubbles` 中设置 `"userAlign": "left"` 可让双方都靠左，用户的 `rail` 色条也会移到文字左侧。删除该项或改为 `"right"` 恢复默认对齐。只给自己的消息加圆角气泡，并把 Neruko 的名字单独高亮一行时，在 `terminal.json` 中设置 `bubbles`。`above` 把标题放到正文上方，`heading` 是这行文字，省略时显示 `Neruko`。
+
+```json
+{
+  "theme": "one-dark",
+  "bubbles": {
+    "user": "rounded",
+    "neruko": "plain",
+    "namePosition": "above",
+    "heading": "(O_O) Neruko"
+  }
+}
+```
+
+用本机浏览器直接打开仓库里的[气泡预览页](assets/bubbles.html)，可以收藏和筛选十二套示例，查看并复制每套配置。页面模拟了 Powerline 字形，实际效果取决于终端字体。
+
+在仓根运行 `just bubbles` 可依次查看十二套示例在本机终端的显示效果。用 `just bubbles rail` 可单独查看一套。预览读取示例文件，使用虚构对话，不连接 Host，也不修改个人配置。
+
+用 `just bubbles --long` 对照 Rail 和 Petal 的中英混排、表格与代码。只看一套时用 `just bubbles petal --long` 或 `just bubbles rail --long`。也可以下载[长对话对比页](assets/rail-petal-long.html)在浏览器中切换列宽，或查看 [80 列截图](assets/rail-petal-long.png)。
+
+![十二套对话气泡对比](assets/bubble-previews.png)
+
+| 示例配置 | 你的消息 | Neruko 的回答 |
+| --- | --- | --- |
+| [soft](examples/bubbles/soft/terminal.json) | `rounded` 圆角 | `plain` 无边框 |
+| [powerline](examples/bubbles/powerline/terminal.json) | `powerline` 右侧分隔符 | `powerline` 名称后加分隔符 |
+| [rail](examples/bubbles/rail/terminal.json) | `rail` 右侧色条 | `rail` 左侧色条 |
+| [framed](examples/bubbles/framed/terminal.json) | `rounded` 圆角 | `square` 方角 |
+| [mist](examples/bubbles/mist/terminal.json) | `plain` 无边框 | `plain` 无边框 |
+| [orbit](examples/bubbles/orbit/terminal.json) | `rounded` 圆角 | `rail` 左侧色条 |
+| [echo](examples/bubbles/echo/terminal.json) | `plain` 无边框 | `rail` 左侧色条 |
+| [petal](examples/bubbles/petal/terminal.json) | `rounded` 圆角 | `rounded` 圆角，名称嵌入上边框 |
+| [signal](examples/bubbles/signal/terminal.json) | `rail` 右侧色条 | `powerline` 名称后加分隔符 |
+| [ink](examples/bubbles/ink/terminal.json) | `square` 方角 | `plain` 无边框 |
+| [luna](examples/bubbles/luna/terminal.json) | `powerline` 右侧分隔符 | `rounded` 圆角 |
+| [ember](examples/bubbles/ember/terminal.json) | `plain` 无边框 | `square` 方角 |
+
+两侧可分别选用表中的任意样式，默认都是 `plain`。`powerline` 需要支持 Powerline 字形的字体。装饰沿用对应一侧的前景色，正文和背景不变。窗口窄于 14 列时自动隐藏装饰，拉宽后恢复。将喜欢的示例中的 `bubbles` 或 `colors` 合并到自己的配置后，用 `/quit` 退出并重新运行 `just dev`。
+
 ## 在新项目启动 Lead
 
 在本仓运行 `just harness init ../my-app software`，进入目标目录执行 `node .lead/check.mjs`，然后在 Pi 中输入 `/skill:lead`。可选通用、研发或运营模板。详见[项目 Lead 模板](harness/README.md)和[维护流程](workflows/templates.md)。
@@ -44,9 +123,13 @@
 
 ### 1. 对话
 
-重新进入交互终端时，显示 `pi-durable` 最近 100 条原始记录中的可见消息。内部记录也占用名额，因此看到的消息可能少于 100 条。当前不支持翻页。
+在支持全屏的终端里，输入框固定在底部。你发出的消息靠右，Neruko 的回答靠左。多行消息在各自的消息块内左对齐。按 `Shift+Enter` 在光标处换行，按 `Enter` 发送整段消息。如果终端把这两个按键都当作回车，可用 `Alt+Enter` 换行。多行输入框向上扩展，最多占半屏。单行过长时，输入框会跟着光标横向移动。退出后恢复进入前的终端画面。
 
-回答过程中，提示行显示生成进度和排队数量。可以继续输入，后续消息排队等待。用 `node neruko.js ask '今天有什么事？'` 单次提问，命令会等待回答。
+按一次 `Ctrl+C` 清空整个草稿，输入框为空时也会留在聊天里。500 毫秒内连续按两次 `Ctrl+C` 退出聊天。按其他键会取消连按计时。清空草稿和退出都不会中止正在生成的回答。
+
+用 `PgUp` 和 `PgDn` 在已加载的消息中上下翻页。翻到最下方或提交输入后继续跟随最新消息。当前只加载 `pi-durable` 最近 100 条原始记录中的可见消息，内部记录也占用名额。终端无法提供行列数或 `TERM=dumb` 时沿用逐行显示。
+
+回答过程中，消息区逐步显示正文，输入框上方显示排队和待决数量。可以继续输入，后续消息排队等待。用 `node neruko.js ask '今天有什么事？'` 单次提问，命令会等待回答。
 
 上一轮模型回答失败时，交互终端会提示一次并继续显示排队数量。如果你等待的请求还在排队，`wait` 会报 `queued_after_failure`，终端会提示请求编号。原请求仍在队列中，无需重发。输入一条新消息即可继续处理。要清空队列，用 `/abort`，这也会中止当前回答，影响所有终端。只想离开时用 `/quit`。
 

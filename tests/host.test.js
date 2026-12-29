@@ -198,5 +198,6 @@ test('数据目录软链改指后，旧 Host 仍在原写锁目录打开对话',
 test('SDK 不加载 Node 或运行时，终端只依赖终端库', () => {
   const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8')
   assert.doesNotMatch(source('client'), /\bimport\b/)
-  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!node:readline)/)
+  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/terminal-screen\.js)\1)/)
+  assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!string-width\1)/)
 })

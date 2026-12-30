@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { tableAt } from './terminal-table.js'
 
 const require = createRequire(import.meta.url)
 let highlighter
@@ -8,7 +9,7 @@ const syntax = {
   built_in: 'type', class: 'type', type: 'type',
   literal: 'number', number: 'number', regexp: 'string', string: 'string',
   comment: 'comment', doctag: 'comment', title: 'function', function: 'function',
-  operator: 'operator', punctuation: 'operator', attr: 'strong',
+  operator: 'operator', punctuation: 'operator', attr: 'attribute',
   addition: 'added', deletion: 'removed',
 }
 
@@ -61,15 +62,19 @@ function codeBlock(ranges, start, source, language) {
 function markdown(ranges, start, line) {
   const base = /^ {0,3}#{1,6}(?: |$)/.test(line) ? 'heading' : /^ {0,3}>/.test(line) ? 'quote' : undefined
   const bullet = /^ *(?:[-+*]|\d{1,9}[.)])(?= )/.exec(line)
-  if (bullet) add(ranges, start + bullet[0].search(/\S/), start + bullet[0].length, 'operator')
+  if (bullet) add(ranges, start + bullet[0].search(/\S/), start + bullet[0].length, 'bullet')
 
-  if (!base && !/[`*_\[]/.test(line)) return
+  if (!base && !/[`*_~\[]/.test(line)) return
   // Exclude opening delimiters from each body so failed matches cannot
   // repeatedly scan the same suffix of a line.
-  const inline = /`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\[\]]*\]\([^\s()[\]]+\)/g
+  // Mask escaped pairs with equal-length placeholders before finding closing marks.
+  const masked = line.replace(/`[^`]+`|\\[\\`*_~]/g, pair => pair[0] === '`' ? pair : '\0\0')
+  const inline = /\0\0|`[^`]+`|\*\*[^*]+\*\*|(?<![\p{L}\p{N}_])__[^_]+__(?![\p{L}\p{N}_])|~~[^~]+~~|(?<!\*)\*(?!\s)[^*]+(?<!\s)\*(?!\*)|(?<![\p{L}\p{N}_])_(?!\s)[^_]+(?<!\s)_(?![\p{L}\p{N}_])|\[[^\[\]]*\]\([^\s()[\]]+\)/gu
   let cursor = start
-  for (const match of line.matchAll(inline)) {
-    const role = match[0][0] === '`' ? 'inlineCode' : match[0][0] === '[' ? 'link' : 'strong'
+  for (const match of masked.matchAll(inline)) {
+    const token = line.slice(match.index, match.index + match[0].length)
+    const role = token[0] === '\\' ? 'escaped' : token[0] === '`' ? 'inlineCode' : token[0] === '[' ? 'link'
+      : token[0] === '~' ? 'strike' : token[0] === token[1] ? 'strong' : 'italic'
     const at = start + match.index
     add(ranges, cursor, at, base)
     cursor = at + match[0].length
@@ -78,28 +83,69 @@ function markdown(ranges, start, line) {
   add(ranges, cursor, start + line.length, base)
 }
 
-export function highlightAnswer(text) {
+function scan(text, columns, highlight) {
   const ranges = []
+  const lines = text.split('\n')
   let block
   let start = 0
-  while (start < text.length) {
-    const newline = text.indexOf('\n', start)
-    const end = newline < 0 ? text.length : newline
-    const line = text.slice(start, end)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const end = start + line.length
     const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)
     if (fence) {
       const tail = line.slice(fence[0].length).trim()
       if (!block) {
         block = { marker: fence[1], language: tail.split(/\s/, 1)[0], start: end + 1 }
-        add(ranges, start, end, 'fence')
+        if (highlight) add(ranges, start, end, 'fence')
       } else if (!tail && fence[1].startsWith(block.marker)) {
-        codeBlock(ranges, block.start, text.slice(block.start, start - 1), block.language)
-        add(ranges, start, end, 'fence')
+        if (highlight) {
+          codeBlock(ranges, block.start, text.slice(block.start, start - 1), block.language)
+          add(ranges, start, end, 'fence')
+        }
         block = undefined
       }
-    } else if (!block) markdown(ranges, start, line)
+    } else if (!block) {
+      const table = columns && line.includes('|') && tableAt(lines, i, columns)
+      if (table) {
+        const from = start
+        for (; i < table.end; i++) start += lines[i].length + 1
+        ranges.push({ start: from, end: start - 1, role: 'table', rows: table.rows })
+        i--
+        continue
+      }
+      if (highlight) markdown(ranges, start, line)
+    }
     start = end + 1
   }
-  if (block) codeBlock(ranges, block.start, text.slice(block.start), block.language)
+  if (block && highlight) codeBlock(ranges, block.start, text.slice(block.start), block.language)
   return ranges
+}
+
+export function highlightAnswer(text) {
+  return scan(text, 0, true)
+}
+
+// Project source offsets onto visible text before measuring or adding ANSI.
+export function layoutAnswer(text, columns, highlight) {
+  const spans = scan(text, columns, highlight)
+  let source = '', cursor = 0
+  const startsWithTable = spans[0]?.role === 'table' && spans[0].start === 0
+  for (const span of spans) {
+    source += text.slice(cursor, span.start)
+    let value = text.slice(span.start, span.end)
+    cursor = span.end
+    if (span.rows) value = span.rows.join('\n')
+    else if (span.role === 'escaped') value = value.slice(1)
+    else if (span.role === 'inlineCode') value = value.slice(1, -1)
+    else if (['italic', 'strike', 'strong'].includes(span.role)) {
+      const n = span.role === 'italic' ? 1 : 2
+      value = value.slice(n, -n).replace(/\\([\\`*_~])/g, '$1')
+    }
+    else if (span.role === 'quote') value = value.replace(/^( {0,3})>/, '$1│')
+    else if (span.role === 'bullet' && /^[-+*]$/.test(value)) value = '•'
+    span.start = source.length
+    source += value
+    span.end = source.length
+  }
+  return { source: source + text.slice(cursor), spans, startsWithTable }
 }

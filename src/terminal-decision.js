@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 const status = {
   pending: '待确认', running: '执行中', done: '已完成', cancelled: '已取消', failed: '失败', unknown: '结果未知',
 }
+const stateLabel = row => row.kind === 'send' && row.status === 'done' ? '已发送' : status[row.status]
 const pending = row => row.status === 'pending'
 const title = row => row.kind === 'send' ? '发送消息' : '绑定项目'
 // Make terminal controls and directional overrides visible, including in paths.
@@ -28,7 +29,7 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
 
   function report(row) {
     if (!pending(row) && states.get(row.id) !== row.status) {
-      notice(`${title(row)} ${safe(row.project)} → ${safe(row.address)} ${status[row.status]}${row.result ? ' ' + safe(row.result) : ''}`)
+      notice(`${title(row)} ${safe(row.project)} → ${safe(row.address)} ${stateLabel(row)}${row.result ? ' ' + safe(row.result) : ''}`)
     }
     states.set(row.id, row.status)
   }
@@ -130,7 +131,7 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
     rendered = false
     if (columns < 14 || height < 5) return [fit('Esc 返回，请放大窗口', columns)]
     const busy = submitting.has(current.id) && pending(current)
-    const state = offline ? '离线' : busy ? '提交中' : status[current.status] ?? '请求已移除'
+    const state = offline ? '离线' : busy ? '提交中' : stateLabel(current) ?? '请求已移除'
     const header = `${state}${columns < 18 ? ' ' : ' · '}${title(current)}`
     if (!body || bodyWidth !== columns) {
       bodyWidth = columns

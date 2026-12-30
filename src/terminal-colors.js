@@ -1,13 +1,15 @@
-// Foreground roles only. Leave the terminal background and message body alone.
+// Only framed user messages have a background. Reset each style within its row.
 // Palette adapted from https://github.com/atom/one-dark-syntax/blob/master/styles/colors.less
 export const themes = {
   system: {
+    userText: '#E6E6E6', userBackground: '#303030',
     heading: 'magenta', strong: 'blue', inlineCode: 'green', link: 'blue', quote: 'green',
     keyword: 'magenta', string: 'green', number: 'yellow', function: 'blue', type: 'yellow',
     operator: 'cyan', added: 'green', removed: 'red', fence: 'cyan', comment: 'cyan',
   },
   mono: {},
   'one-dark': {
+    userText: '#D7DAE0', userBackground: '#303B4B',
     logo: '#C678DD', neruko: '#C678DD', user: '#61AFEF',
     info: '#56B6C2', warning: '#E5C07B', error: '#E06C75',
     heading: '#C678DD', strong: '#61AFEF', inlineCode: '#98C379', link: '#61AFEF',
@@ -39,22 +41,32 @@ function indexed(rgb) {
   return best
 }
 
-function foreground(color, depth) {
+function colorCode(color, depth, base) {
   if (depth < 4 || color === 'default') return ''
-  if (ansi.includes(color)) return 30 + ansi.indexOf(color)
+  if (ansi.includes(color)) return base + ansi.indexOf(color)
   const rgb = color.slice(1).match(/../g).map(byte => parseInt(byte, 16))
-  if (depth >= 24) return `38;2;${rgb.join(';')}`
-  if (depth >= 8) return `38;5;${indexed(rgb)}`
+  if (depth >= 24) return `${base + 8};2;${rgb.join(';')}`
+  if (depth >= 8) return `${base + 8};5;${indexed(rgb)}`
   // Use the dominant channels for the terminal's eight basic colors.
   const high = Math.max(...rgb), low = Math.min(...rgb)
   const threshold = high - low < 24 ? 128 : low + (high - low) * 0.6
-  return 30 + rgb.reduce((index, channel, i) => index + (channel >= threshold ? 2 ** i : 0), 0)
+  return base + rgb.reduce((index, channel, i) => index + (channel >= threshold ? 2 ** i : 0), 0)
 }
 
+const attributes = new Map([
+  ['heading', [1, 22]], ['strong', [1, 22]], ['italic', [3, 23]], ['strike', [9, 29]],
+])
+const fallback = { italic: 'quote', strike: 'comment', bullet: 'operator', attribute: 'strong' }
+
 export function painter(colors, depth) {
-  const codes = new Map(Object.entries(colors).map(([key, color]) => [key, foreground(color, depth)]))
+  const codes = new Map(Object.entries(colors).map(([key, color]) =>
+    [key, colorCode(color, depth, key === 'userBackground' ? 40 : 30)]))
   return (key, text) => {
-    const code = codes.get(key)
-    return code ? `\x1b[${code}m${text}\x1b[39m` : text
+    const code = codes.get(key) ?? codes.get(fallback[key])
+    const style = depth >= 4 && attributes.get(key)
+    if (style) text = `\x1b[${style[0]}m${text}\x1b[${style[1]}m`
+    if (!code) return text
+    const reset = key === 'userBackground' ? 49 : 39
+    return `\x1b[${code}m${text}\x1b[${reset}m`
   }
 }

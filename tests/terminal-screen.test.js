@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
+import { stripVTControlCharacters } from 'node:util'
+import width from 'string-width'
 import { runTerminal } from '../src/terminal.js'
 import { painter, themes } from '../src/terminal-colors.js'
 import { message } from '../src/terminal-screen.js'
@@ -87,6 +89,14 @@ test('全屏预览标志固定，缩窄、翻页与离线保留待决和草稿',
   assert.match((await term.screen()).join('\n'), /PREVIEW\s+live\s+abcdef12/)
 })
 
+function bubbleGap(rows, text) {
+  const body = rows.findIndex(row => row.trimStart() === `│ ${text} │`)
+  assert.ok(body >= 0, `缺少用户气泡 ${text}`)
+  assert.match(rows[body + 1], /╰─+╯$/)
+  assert.equal(rows[body + 2], '')
+  return body + 2
+}
+
 test('全屏用户消息靠右，Neruko 靠左，缩放后草稿留在末行', async t => {
   const term = await terminal(t, [
     { id: 1, role: 'user', text: '问题' },
@@ -102,7 +112,7 @@ test('全屏用户消息靠右，Neruko 靠左，缩放后草稿留在末行', a
     }
     const lines = await term.screen()
     assert.equal(lines.at(-1), '> 草稿')
-    const question = lines.indexOf(' '.repeat(columns - 4) + '问题')
+    const question = lines.indexOf(' '.repeat(columns - 8) + '│ 问题 │')
     const answer = lines.indexOf('Neruko: 回答')
     assert.ok(question >= 0 && answer > question)
     assert.equal(lines[answer + 1], '续')
@@ -132,8 +142,9 @@ test('全屏圆角用户气泡靠右，方角流式回答靠左，缩放保留�
       pad + '╭──────╮', pad + '│ 问题 │', pad + '│ 续   │', pad + '╰──────╯',
     ])
     const answer = lines.indexOf('┌──────────────┐')
-    assert.equal(faceRow(lines), user + 4)
-    assert.ok(answer > user + 4)
+    assert.equal(lines[user + 4], '')
+    assert.equal(faceRow(lines), user + 5)
+    assert.equal(answer, user + 6)
     assert.deepEqual(lines.slice(answer, answer + 4), [
       '┌──────────────┐', '│ Neruko: 回答 │', '│ 续           │', '└──────────────┘',
     ])
@@ -168,7 +179,7 @@ test('用户保留圆角气泡，独立标题在流式与完成时各只显示�
 
 for (const role of ['user', 'neruko']) {
   test(`全屏只为 ${role} 开启气泡时另一方保持纯文本，保留用户键入的 >`, async t => {
-    const term = await terminal(t, [], role === 'user' ? { user: 'rounded' } : { neruko: 'square' })
+    const term = await terminal(t, [], role === 'user' ? { user: 'rounded' } : { user: 'plain', neruko: 'square' })
     term.input.write('> 引用\r')
     await setImmediate()
     assert.deepEqual(term.calls, ['> 引用'])
@@ -186,7 +197,7 @@ for (const role of ['user', 'neruko']) {
 
 test('全屏翻页查看历史再回到最新记录，输入保持不变', async t => {
   const entries = Array.from({ length: 30 }, (_, id) => ({ id, role: 'user', text: `记录 ${id}` }))
-  const term = await terminal(t, entries)
+  const term = await terminal(t, entries, { user: 'plain' })
   term.input.write('草稿')
   const latest = await term.screen()
   assert.ok(latest.map(row => row.trimStart()).includes('记录 29'))
@@ -200,9 +211,12 @@ test('全屏翻页查看历史再回到最新记录，输入保持不变', async
   assert.deepEqual(await term.screen(), latest)
 })
 
+// Keep one record per line for tests that navigate by exact row counts.
+const plainLeft = { user: 'plain', userAlign: 'left' }
+
 test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位置', async t => {
   const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: 'user', text: `消息 ${id}` }))
-  const term = await terminal(t, entries, { userAlign: 'left' })
+  const term = await terminal(t, entries, plainLeft)
   assert.ok(term.text().includes('\x1b[?1006h'))
   assert.ok(term.text().includes('\x1b[80G┃'))
   term.input.write('前后\x1b[D')
@@ -251,7 +265,7 @@ test('首次接入从离线空窗口跟随最新消息，断线时停止思考�
     const view = { entries: numbered(30, 90), before: '30', epoch, running: true, partial }
     term.conversation.push(view)
     const online = await term.screen()
-    assert.ok(online.some(row => row.endsWith('记录 89')))
+    assert.ok(online.some(row => row.endsWith('│ 记录 89 │')))
     assert.match(online.at(-3), partial ? /正在回答/ : /正在思考/)
     term.conversation.push({ ...view, offline: true })
     const offline = await term.screen()
@@ -265,7 +279,7 @@ test('首次接入从离线空窗口跟随最新消息，断线时停止思考�
 test('离线继续翻阅，重连跨页恢复最后位置，期间新回答只显示一次', async t => {
   const calls = [], pending = Promise.withResolvers()
   const entries = numbered(30, 90)
-  const term = await terminal(t, entries, { userAlign: 'left' }, {}, ({ before }) => {
+  const term = await terminal(t, entries, plainLeft, {}, ({ before }) => {
     calls.push(before)
     if (before === '120') return pending.promise
     return { entries: numbered(30, 90), before: null }
@@ -297,7 +311,7 @@ test('离线继续翻阅，重连跨页恢复最后位置，期间新回答只�
 
 test('离线回车不离开阅读位置，恢复期间 Ctrl+End 取消继续追页', async t => {
   const entries = numbered(30, 90), page = Promise.withResolvers(), calls = []
-  const term = await terminal(t, entries, { userAlign: 'left' }, {}, ({ before }) => {
+  const term = await terminal(t, entries, plainLeft, {}, ({ before }) => {
     calls.push(before)
     return page.promise
   })
@@ -326,12 +340,12 @@ test('原记录不可用时给出回到最新消息的入口', async t => {
   assert.match((await term.screen()).at(-2), /原记录不可用.*Ctrl\+End/)
   term.input.write('\x1b[1;5F')
   const latest = await term.screen()
-  assert.ok(latest.some(line => line.endsWith('记录 149')))
+  assert.ok(latest.some(line => line.endsWith('│ 记录 149 │')))
   assert.doesNotMatch(latest.at(-2), /原记录|Ctrl\+End/)
 })
 
 test('向上跨两页时保持首条消息、草稿和光标，到开头不再请求', async t => {
-  const term = await terminal(t, numbered(60, 90), { userAlign: 'left' })
+  const term = await terminal(t, numbered(60, 90), plainLeft)
   const pages = []
   term.conversation.loadEarlier = () => {
     const page = Promise.withResolvers()
@@ -369,7 +383,7 @@ test('向上跨两页时保持首条消息、草稿和光标，到开头不再�
 
 test('窄屏接近首行时补页，隐藏记录不挡路，收到新消息后能重试', async t => {
   const calls = []
-  const term = await terminal(t, numbered(30, 48), { userAlign: 'left' }, {}, async ({ before }) => {
+  const term = await terminal(t, numbered(30, 48), plainLeft, {}, async ({ before }) => {
     calls.push(before)
     if (calls.length === 1) throw Error('offline')
     if (before === '30') return { entries: [], before: '20' }
@@ -399,7 +413,7 @@ test('窄屏接近首行时补页，隐藏记录不挡路，收到新消息后�
 
 test('短历史翻页等待时收到流式更新，旧消息插入后仍保留阅读位置', async t => {
   const entries = numbered(30, 35)
-  const term = await terminal(t, entries, { userAlign: 'left' })
+  const term = await terminal(t, entries, plainLeft)
   const page = Promise.withResolvers()
   term.conversation.loadEarlier = () => page.promise
   term.conversation.push({ entries, before: '30' })
@@ -420,7 +434,7 @@ test('短历史翻页等待时收到流式更新，旧消息插入后仍保留�
 
 test('上翻失败可重试，另一端追加消息不挪动草稿，回到底部不受迟到分页影响', async t => {
   const entries = numbered(30, 60)
-  const term = await terminal(t, entries, { userAlign: 'left' }, { avatarDepth: 24 })
+  const term = await terminal(t, entries, plainLeft, { avatarDepth: 24 })
   const other = await terminal(t, entries)
   const page = Promise.withResolvers()
   let attempts = 0
@@ -486,15 +500,17 @@ test('禁用鼠标时保留翻页键，关闭时不修改鼠标模式', async t 
   assert.doesNotMatch(term.text(), /\x1b\[\?100[026][lh]/)
 })
 
-test('回答高亮保留原文、气泡和换行，只给模型的 Markdown 与代码加前景色', async t => {
+test('回答高亮按可见文本换行并对齐气泡，只为模型排版 Markdown 与代码', async t => {
   const paint = painter(themes['one-dark'], 24)
   const text = '## 结果\n普通正文和 `命令`\n```ts\nconst label = "中文很长的一行内容"\n```\n下一行'
   const bubbles = { neruko: 'rounded', namePosition: 'border' }
   for (const columns of [14, 32, 80]) {
     const plain = message('assistant', text, columns, paint, bubbles)
     const colored = message('assistant', text, columns, paint, bubbles, true)
-    assert.deepEqual(colored.map(row => row.replace(/\x1b\[38;[\d;]+m([^\x1b]*)\x1b\[39m/g, '$1')),
-      message('assistant', text, columns, (_, value) => value, bubbles))
+    const visible = colored.map(stripVTControlCharacters)
+    assert.deepEqual(visible, message('assistant', text.replace('`命令`', '命令'), columns, (_, value) => value, bubbles))
+    assert.ok(visible.every(row => width(row) === width(visible[0]) && width(row) <= columns))
+    assert.match(colored[1], /\x1b\[1m.*## 结果.*\x1b\[22m/)
     assert.notDeepEqual(colored, plain)
     assert.deepEqual(message('user', text, columns, paint, bubbles, true), message('user', text, columns, paint, bubbles))
   }
@@ -504,9 +520,93 @@ test('回答高亮保留原文、气泡和换行，只给模型的 Markdown 与�
   assert.ok(term.text().includes('\x1b[38;2;198;120;221mconst\x1b[39m'))
   term.conversation.push({ entries: [{ id: 1, role: 'assistant', text }] })
   const lines = await term.screen()
-  assert.ok(lines.includes('普通正文和 `命令`'))
+  assert.ok(lines.includes('普通正文和 命令'))
   assert.ok(term.text().includes('\x1b[38;2;152;195;121m"中文很长的一行内容"\x1b[39m'))
   assert.doesNotMatch(term.text(), /\x1b\[48;/)
+})
+
+test('全屏 Markdown 分块更新只重绘变化行，缩放、完成与重开历史保持一致', async t => {
+  const chunks = [
+    '### 标题\n**粗',
+    '体** *斜体* ~~删除线~~ `行内代码`\n- 列表\n> 引用\n\n| 功能 | Pi | Neruko |\n|---|:-',
+    '--:|:---:|\n| 代码语法高亮 | ✅ | 待确认 |\n| 表格自动排版 | ✅ | 待确认 |\n\n``',
+    '`typescript\nfunction greet(name: string): string {\n  return `Hello, ',
+    '${name}!`;\n}\n``',
+    '`',
+  ]
+  const text = chunks.join('')
+  const entries = [{ id: 1, role: 'user', text: '示例' }]
+  const history = [...entries, { id: 2, role: 'assistant', text }]
+  const paint = painter(themes['one-dark'], 24)
+  const options = { highlight: true, paint, avatarDepth: 24 }
+  const bubbles = { namePosition: 'above' }
+  const term = await terminal(t, entries, bubbles, options)
+  async function resize(session, columns) {
+    Object.assign(session.output, { columns, rows: 40 })
+    session.output.emit('resize')
+    await session.screen()
+  }
+  async function check(session, source, running) {
+    const rows = await session.screen()
+    assert.equal(rows.at(-1), '> 提醒我')
+    assert.deepEqual(session.cursor(), [40, 7])
+    assert.match(rows.at(-5), /▄▆/)
+    assert.match(rows.at(-2), /^───.*╭╥╮/)
+    assert.equal(rows.slice(-5).join('').includes('正在回答'), running)
+    const question = bubbleGap(rows, '示例')
+    const body = rows.slice(question + 1, -5)
+    // Ignore layout and delimiters, but check the payload independently of message().
+    const content = value => value.replace(/[^\p{L}\p{N}✅]/gu, '')
+    assert.equal(content(body.join('')), content('Neruko' + source))
+    const expected = message('assistant', source, session.output.columns, paint, bubbles, true)
+    assert.deepEqual(body.slice(0, expected.length), expected.map(stripVTControlCharacters))
+    assert.ok(body.slice(expected.length).every(row => row === ''))
+    return body
+  }
+  async function update(snapshot) {
+    const offset = term.text().length
+    term.conversation.push(snapshot)
+    const body = await check(term, snapshot.partial ?? text, !!snapshot.running)
+    const frame = term.text().slice(offset)
+    assert.doesNotMatch(frame, /\x1b\[2J|\x1b\[40;1H\x1b\[2K/)
+    assert.ok(frame.split('\x1b[2K').length - 1 < term.output.rows)
+    return body
+  }
+  term.input.write('提醒我\x1b[D')
+  await resize(term, 80)
+  let partial = ''
+  for (const [i, chunk] of chunks.entries()) {
+    partial += chunk
+    await update({ entries, running: true, partial })
+    if (i === 1 || i === 4) {
+      await resize(term, i === 1 ? 40 : 80)
+      await check(term, partial, true)
+    }
+  }
+  const preview = await check(term, text, true)
+  const completed = await update({ entries: history })
+  assert.deepEqual(completed, preview)
+  await resize(term, 40)
+  const narrow = await check(term, text, false)
+  term.input.write('\x03/quit\r')
+  await term.done
+  const reopened = await terminal(t, history, bubbles, options)
+  reopened.input.write('提醒我\x1b[D')
+  for (const [columns, expected] of [[80, completed], [40, narrow]]) {
+    await resize(reopened, columns)
+    assert.deepEqual(await check(reopened, text, false), expected)
+  }
+  const answer = completed.join('\n')
+  assert.match(answer, /### 标题\n粗体 斜体 删除线 行内代码/)
+  const styles = term.text().replace(/\x1b\[(?:38;[\d;]+|39)m/g, '')
+  assert.ok(styles.includes('\x1b[1m粗体\x1b[22m'))
+  assert.ok(styles.includes('\x1b[3m斜体\x1b[23m'))
+  assert.ok(styles.includes('\x1b[9m删除线\x1b[29m'))
+  assert.match(answer, /列表\n.*引用/)
+  assert.match(answer, /功能 +│ +Pi +│ +Neruko *\n─+┼─+┼─+/)
+  assert.match(answer, /代码语法高亮 +│ +✅ +│ +待确认 *\n表格自动排版 +│ +✅ +│ +待确认/)
+  assert.ok(answer.includes('function greet(name: string): string {\n  return `Hello, ${name}!`;\n}'))
+  assert.ok(term.text().includes('\x1b[38;2;198;120;221mfunction\x1b[39m'))
 })
 
 test('打字时猫先看，Neruko 随后跟上，移动光标和换行时两者分别转向', async t => {
@@ -863,13 +963,12 @@ test('提交后通知延迟，表情停在历史末尾，收到运行通知后�
   assert.deepEqual(term.calls, ['追问'])
   t.mock.timers.tick(300)
   const pending = await term.screen()
-  const previous = pending.findIndex(row => row.trim() === '上文')
-  assert.ok(previous >= 0)
+  const previous = bubbleGap(pending, '上文')
   assert.equal(faceRow(pending), previous + 1)
   assert.equal(pending[previous + 1], '(・_・)')
   term.conversation.push({ entries: [...entries, { id: 2, role: 'user', text: '追问' }], running: true })
   const waiting = await term.screen()
-  const question = waiting.findIndex(row => row.trim() === '追问')
+  const question = bubbleGap(waiting, '追问')
   assert.ok(question > previous)
   assert.equal(faceRow(waiting), question + 1)
   assert.equal(waiting[question + 1], '(・_・) 正在思考.')
@@ -878,7 +977,7 @@ test('提交后通知延迟，表情停在历史末尾，收到运行通知后�
 test('满屏历史中思考提示紧跟最新消息，翻页返回后仍高于输入区表情位置', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   const entries = Array.from({ length: 30 }, (_, id) => ({ id, role: 'user', text: `记录 ${id}` }))
-  const term = await terminal(t, entries)
+  const term = await terminal(t, entries, { user: 'plain' })
   term.input.write('新问题\r')
   await setImmediate()
   assert.deepEqual(term.calls, ['新问题'])
@@ -916,8 +1015,7 @@ test('全屏表情从输入区随提交上移，排队时只显示一个，完�
   const moving = faceRow(await term.screen())
   t.mock.timers.tick(100)
   const waiting = await term.screen()
-  const question = waiting.findIndex(row => row.trim() === '问题')
-  assert.ok(question >= 0)
+  const question = bubbleGap(waiting, '问题')
   assert.equal(faceRow(waiting), question + 1)
   assert.ok(moving > question + 1 && moving < idle.length - 3)
   assert.equal(waiting[question + 1], '(・_・) 正在思考.')
@@ -933,7 +1031,7 @@ test('全屏表情从输入区随提交上移，排队时只显示一个，完�
   const next = [...entries, { id: 2, role: 'assistant', text: '完成' }, { id: 3, role: 'user', text: '下一问' }]
   term.conversation.push({ entries: next, running: true })
   const resumed = await term.screen()
-  const nextQuestion = resumed.findIndex(row => row.trim() === '下一问')
+  const nextQuestion = bubbleGap(resumed, '下一问')
   assert.ok(nextQuestion > question)
   assert.equal(faceRow(resumed), nextQuestion + 1)
   assert.match(resumed[nextQuestion + 1], /^\(・_・\) 正在思考\.{1,3}$/)
@@ -952,8 +1050,7 @@ test('全屏思考提示独占一行，每 400ms 换帧，保留草稿和光标'
   term.conversation.push(waiting)
   for (const dots of ['.', '..', '...', '.']) {
     const rows = await term.screen()
-    const question = rows.findIndex(row => row.trim() === '问题')
-    assert.ok(question >= 0)
+    const question = bubbleGap(rows, '问题')
     assert.equal(faceRow(rows), question + 1)
     assert.equal(rows[question + 1], `(・_・) 正在思考${dots}`)
     assert.equal(rows.at(-1), '> 前后')
@@ -1179,8 +1276,8 @@ test('长中文草稿随光标横向移动，提交完整内容且只显示一�
   const history = await term.screen()
   assert.equal(history.at(-1), '> ')
   const message = history.filter(row => row.includes('正文') || row.includes('末') || row.includes('尾'))
-  assert.ok(message.every(row => row.startsWith(' '.repeat(16))))
-  assert.equal(message.map(row => row.slice(16)).join(''), text)
+  assert.ok(message.every(row => row.startsWith(' '.repeat(16) + '│ ') && row.endsWith(' │')))
+  assert.equal(message.map(row => row.slice(18, -2).trimEnd()).join(''), text)
 })
 
 test('空输入首次 Ctrl+C 不退出，超时或继续输入会重新计数', async t => {

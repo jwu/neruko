@@ -1,7 +1,11 @@
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { highlightAnswer } from '../src/terminal-highlight.js'
+import { highlightAnswer, layoutAnswer } from '../src/terminal-highlight.js'
+import { message } from '../src/terminal-screen.js'
+import { painter, themes } from '../src/terminal-colors.js'
+import { stripVTControlCharacters } from 'node:util'
+import width from 'string-width'
 
 function tokens(text) {
   let previous = 0
@@ -17,7 +21,7 @@ test('Markdown keeps markers and UTF-16 offsets without styling ordinary prose',
   assert.deepEqual(tokens(text), [
     ['heading', '## 标题'], ['strong', '**粗体**'], ['inlineCode', '`**原样**`'],
     ['link', '[文档](https://example.org)'], ['quote', '> 引用 '], ['strong', '__重点__'],
-    ['operator', '-'], ['operator', '12.'],
+    ['bullet', '-'], ['bullet', '12.'],
   ])
 })
 
@@ -61,6 +65,47 @@ test('diff marks added and removed lines', () => {
   assert.deepEqual(tokens('```diff\n-old\n+new\n```').filter(([role]) => role !== 'code'), [
     ['fence', '```diff'], ['removed', '-old'], ['added', '+new'], ['fence', '```'],
   ])
+})
+
+test('answer layout keeps source code literal and aligns later spans after a leading table', () => {
+  const table = '| 功能 | Pi | Neruko |\n|---|:---:|:---:|\n| 代码语法高亮 | ✅ | 待确认 |\n| 表格自动排版 | ✅ | 待确认 |'
+  const literal = '```unknown\n' + table + '\n  **保持**\n```'
+  const sample = table + '\n**粗体**\n' + literal
+  assert.equal(layoutAnswer(literal, 32, true).source, literal)
+  for (const columns of [40, 80]) {
+    for (const depth of [1, 4, 24]) {
+      const rows = message('assistant', sample, columns, painter(themes.system, depth), {}, depth > 1)
+      assert.ok(rows.every(row => width(row) <= columns))
+      assert.equal(rows[0], 'Neruko:')
+      assert.ok(rows.includes('代码语法高亮 │ ✅ │ 待确认'))
+      if (depth > 1) assert.ok(rows[5].includes('\x1b[1m粗体\x1b[22m'))
+      else assert.ok(!rows.join('').includes('\x1b'))
+      assert.equal(rows.slice(6).map(stripVTControlCharacters).join('\n'), literal)
+    }
+  }
+})
+
+test('identifiers, escaped stars and blocks following a table stay literal', () => {
+  assert.equal(layoutAnswer(String.raw`*a\*b*`, 40, true).source, 'a*b')
+  const path = layoutAnswer('`C:\\`', 40, true)
+  assert.equal(path.source, 'C:\\')
+  assert.deepEqual(path.spans.map(span => span.role), ['inlineCode'])
+  const escaped = String.raw`foo__bar__baz \*literal\* __重点__`
+  assert.equal(layoutAnswer(escaped, 40, true).source, 'foo__bar__baz *literal* 重点')
+  for (const columns of [40, 80]) {
+    for (const body of ['# 标题 | 说明', '```unknown a|b\n**keep**', '```unknown a|b\n**keep**\n```']) {
+      assert.ok(layoutAnswer('A | B\n--- | ---\n' + body, columns, true).source.endsWith('\n' + body))
+    }
+  }
+})
+
+test('TypeScript highlights the greeting without changing interpolation or indentation', () => {
+  const sample = '```typescript\nfunction greet(name: string): string {\n  return `Hello, ${name}!`;\n}\n```'
+  const { source, spans } = layoutAnswer(sample, 64, true)
+  assert.equal(source, sample)
+  const pieces = role => spans.filter(s => s.role === role).map(s => source.slice(s.start, s.end))
+  assert.deepEqual(pieces('keyword'), ['function', 'return'])
+  assert.equal(pieces('string').join(''), '`Hello, ${name}!`')
 })
 
 test('long plain answers and unmatched Markdown delimiters leave no ranges', () => {

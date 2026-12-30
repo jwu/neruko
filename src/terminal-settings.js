@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isColor, painter, themes } from './terminal-colors.js'
+import { defaultBubbles } from './terminal-screen.js'
 
-const defaults = { avatar: true, logo: true, mouse: true, highlight: true, theme: 'system', colors: {}, bubbles: { user: 'plain', neruko: 'plain', namePosition: 'inline' } }
+const defaults = { avatar: true, logo: true, mouse: true, highlight: true, theme: 'system', colors: {}, bubbles: defaultBubbles }
 const roles = [...Object.keys(themes['one-dark']), 'code']
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 

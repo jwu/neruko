@@ -86,7 +86,7 @@ test('确认使用持久化快照，直连改绑或重连后拒绝投递', async
   await assert.rejects(call.prepare(adopt), { code: 'invalid_input' })
   peers[0].cwd = registration.cwd
   const binding = await call.prepare(adopt)
-  assert.deepEqual(binding, { ...registration, ...adopt, previous: null })
+  assert.deepEqual(binding, { ...registration, ...adopt, previous: null, bindingVersion: 0 })
   await assert.rejects(call('confirm', binding), { code: 'forbidden' })
   await assert.rejects(call('adopt', { project, address: first, previous: null }), { code: 'invalid_input' })
   assert.deepEqual(await call('projects'), [])
@@ -95,6 +95,7 @@ test('确认使用持久化快照，直连改绑或重连后拒绝投递', async
     await assert.rejects(call.prepare({ ...send, text }), { code: 'invalid_input' })
   const snapshot = await call.prepare(send)
   assert.deepEqual(snapshot, JSON.parse(JSON.stringify(snapshot)))
+  assert.ok(snapshot.bindingVersion > 0)
   assert.equal(snapshot.previous.address, first)
   await assert.rejects(call.confirm({ ...snapshot, address: second }))
   await call('adopt', { project, address: second })
@@ -103,6 +104,7 @@ test('确认使用持久化快照，直连改绑或重连后拒绝投递', async
   peers = peers.slice(0, 1)
   await assert.rejects(call.confirm(next), /断开/)
   await call('adopt', { project, address: first })
+  await assert.rejects(call.confirm(snapshot), /绑定/)
   await call.confirm(JSON.parse(JSON.stringify(await call.prepare(send))))
   assert.deepEqual(sent, [[first, send.text]])
 })
@@ -157,7 +159,7 @@ if (fs.existsSync('hold')) {
 const pi = { address: 't1', cwd: fs.existsSync('moved') ? '/other' : '/repo',
   created_ms: fs.existsSync('replaced') ? 2 : 1, agent: 'pi', state: 'live', status: 'idle', private: 'SECRET' }
 if (fs.existsSync('missing')) delete pi.created_ms
-console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : { ...pi, foreground: { cwd: pi.cwd } }))
+console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 'send' ? { turn: 0 } : { ...pi, foreground: { cwd: pi.cwd } }))
 `, { mode: 0o700 })
   process.env.PATH = dir
   const calls = () => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').map(JSON.parse)
@@ -196,6 +198,7 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : { ...pi, for
   }
   assert.equal(calls().filter(args => args[0] === 'send').length, 1)
   const snapshot = await call.prepare(message)
+  assert.ok(snapshot.bindingVersion > 0)
   assert.equal(snapshot.createdMs, 1)
   assert.doesNotMatch(JSON.stringify(snapshot), /SECRET/)
   const reopened = inbox(dir)

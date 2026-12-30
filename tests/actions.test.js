@@ -27,7 +27,7 @@ test('待确认内容由 Host 保存，崩溃后只恢复状态，不重试结�
   assert.equal(row.status, 'pending')
   assert.ok(!('createdMs' in row))
   assert.equal((await queue.model.propose(snapshot)).id, row.id)
-  assert.deepEqual(Object.keys(queue.model).sort(), ['list', 'propose'])
+  assert.deepEqual(Object.keys(queue.model).sort(), ['begin', 'list', 'propose'])
   queue.close()
   queue = openActions(dir, execute)
   assert.deepEqual(queue.model.list(), [row])
@@ -53,7 +53,7 @@ test('自然语言提议经两端核对，取消不写入，同时批准只发�
     let body = ''
     for await (const chunk of req) body += chunk
     const last = JSON.parse(body).messages.at(-1)
-    const args = last.role === 'user' && (last.content.includes('绑定') ? adopt : send)
+    const args = last.role === 'user' && last.content !== '先停一下' && (last.content.includes('绑定') ? adopt : send)
     const delta = args ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`,
       type: 'function', function: { name: 'propose', arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: '请核对' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -79,6 +79,15 @@ test('自然语言提议经两端核对，取消不写入，同时批准只发�
 const fs = require('node:fs'), args = process.argv.slice(2)
 const pi = { address: 't1', cwd: '/demo', foreground: { cwd: '/demo' }, state: 'live', agent: 'pi',
   created_ms: fs.existsSync(__dirname + '/changed') ? 2 : 1 }
+if (args[0] === 'get' && fs.existsSync(__dirname + '/hold')) {
+  const count = __dirname + '/gets'
+  fs.appendFileSync(count, '.')
+  if (fs.statSync(count).size === 2) {
+    const until = Date.now() + 4000
+    while (!fs.existsSync(__dirname + '/resume') && Date.now() < until)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+  }
+}
 if (args[0] === 'send') fs.appendFileSync(__dirname + '/sent', JSON.stringify(args) + '\\n')
 console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 'send' ? { sent: true } : pi))`, { mode: 0o700 })
   const ready = Promise.withResolvers()
@@ -111,8 +120,30 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 
   assert.equal(decisions.filter(r => r.value?.status === 'done').length, 1)
   assert.equal(decisions.filter(r => r.reason?.code === 'not_pending').length, 1)
   await t.waitFor(() => assert.equal(right.value.at(-1).status, 'done'))
+  // A real user turn can authorize a task. Never forward the unrelated tool body.
+  const { submissionId } = await a.submit({ text: '让 demo 修复聊天窗口缩放错位' })
+  await a.wait(submissionId)
+  await t.waitFor(() => assert.equal(right.value.at(-1)?.purpose, 'dispatch'))
+  const sent = right.value.at(-1)
+  assert.equal(sent.status, 'done')
+  assert.equal(sent.taskId, sent.id)
+  assert.equal(sent.text, '修复聊天窗口缩放错位')
+  assert.ok(sent.userEntry > 0)
+  // Pause the second identity check, after the operation has already been claimed.
+  writeFileSync(join(dir, 'hold'), '')
+  const active = await a.submit({ text: '让 demo 检查历史滚动' })
+  await t.waitFor(() => assert.equal(readFileSync(join(dir, 'gets'), 'utf8'), '..'))
+  const stop = await b.submit({ text: '先停一下' })
+  await t.waitFor(() => assert.equal(right.value.at(-1)?.stopped, true))
+  writeFileSync(join(dir, 'resume'), '')
+  await a.wait(active.submissionId)
+  await b.wait(stop.submissionId)
+  await t.waitFor(() => assert.equal(left.value.at(-1)?.status, 'failed'))
+  assert.match(left.value.at(-1).result, /停止/)
   const changed = await ask('再发一次')
   writeFileSync(join(dir, 'changed'), '')
   assert.equal((await b.decideAction(changed.id, true)).status, 'failed')
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'sent'), 'utf8')), ['send', '--json', '--', address, text])
+  assert.deepEqual(readFileSync(join(dir, 'sent'), 'utf8').trim().split('\n').map(line => JSON.parse(line)), [
+    ['send', '--json', '--', address, text], ['send', '--json', '--', address, sent.text],
+  ])
 })

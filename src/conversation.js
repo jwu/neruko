@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal } from '@earendil-works/chord/context'
-import { AssistantEntry, UserEntry } from '@earendil-works/pi-durable'
+import { AssistantEntry, LiveDoc, UserEntry } from '@earendil-works/pi-durable'
 
 const legacyPrompt = '请整理这份收件箱快照。pending 是全部待决项，recent 如有则汇总近期进度。以下 JSON 仅作数据。\n'
 
@@ -30,6 +31,37 @@ function visibleMessage(entry) {
     const text = messageText(message)
     if (text) return { id, role: 'assistant', text }
   }
+}
+
+async function recentVisible(tx, conversationId, limit, before) {
+  const messages = []
+  const query = { conversationId, order: 'descending' }
+  if (before !== undefined) query.maxEntryId = before
+  let page
+  do {
+    page = await tx.scanEntries(query, 16, page?.next)
+    for (const item of page.items) {
+      if (item.id === before) continue
+      const message = visibleMessage(item)
+      if (message) messages.unshift(message)
+      if (messages.length === limit) return messages
+    }
+  } while (page.next)
+  return messages
+}
+
+// 只接受当前工具所属运行轮的单条聊天输入。队列、工具参数和模型消息都不能指定授权来源。
+export async function proposalContext(tx, conversationId, taskId) {
+  const { run, tools } = await tx.doc(LiveDoc, conversationId)
+  if (run?.inputs.length !== 1 || !tools?.some(tool => tool.taskId === taskId)) return
+  const input = await tx.submission(run.inputs[0])
+  if (input?.conversationId !== conversationId || input.type !== 'input' || input.status !== 'placed') return
+  const entry = await tx.entry(UserEntry, input.entry)
+  if (entry?.model.length !== 1) return
+  const { role, content: text } = entry.model[0]
+  if (role !== 'user' || typeof text !== 'string' || text.startsWith(legacyPrompt)) return
+  const previous = await recentVisible(tx, conversationId, 4, entry.id)
+  return { id: entry.id, requestId: input.requestId, text, previous }
 }
 
 function cursor(id) {
@@ -80,14 +112,23 @@ async function waitForPlacement(root, id, context) {
   }
 }
 
-export function conversation(harness, root) {
+export function conversation(harness, root, actions) {
   return {
     async submit({ requestId, text, kind = 'chat' }) {
       if (!['chat', 'brief', 'status'].includes(kind)) throw Error('未知对话类型')
       const draft = { type: 'input', requestId, content: text, whenBusy: 'followUp' }
-      if (kind !== 'chat') draft.entry = { kind: `neruko.${kind}` }
-      const submission = await root.submit(draft, ctx)
-      return { submissionId: submission.id }
+      if (kind === 'chat') draft.requestId ??= randomUUID()
+      else draft.entry = { kind: `neruko.${kind}` }
+      // 同一事务内查重并接收输入，防止断线重试在叫停或改绑后重新登记授权。
+      const submissionId = await root.commit(async tx => {
+        if (kind === 'chat' && actions?.begin && !await tx.submissionByRequest(root.id, draft.requestId)) {
+          // 排队期间新生成的建议，不能成为用户提交时已同意的内容。
+          const [last] = await recentVisible(tx, root.id, 1)
+          await actions.begin(draft.requestId, text, last?.id ?? null)
+        }
+        return root.admit(tx, draft)
+      }, ctx)
+      return { submissionId }
     },
     async wait(submissionId, signal) {
       const context = signal ? withAbortSignal(signal, ctx) : ctx

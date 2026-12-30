@@ -1,6 +1,6 @@
 import width from 'string-width'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
-import { highlightAnswer } from './terminal-highlight.js'
+import { layoutAnswer } from './terminal-highlight.js'
 import { guardDecisionKeys } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
 import { transcriptScroll } from './terminal-scroll.js'
@@ -41,14 +41,14 @@ function wrap(text, columns) {
   return lines
 }
 
+export const defaultBubbles = { user: 'rounded', neruko: 'plain', namePosition: 'inline' }
 const corners = { rounded: '╭╮╰╯', square: '┌┐└┘' }
 
 // Apply spans after wrapping, so neither escape sequences nor the name
 // consume source offsets. Each physical row resets its own foreground.
-function colorRows(rows, source, prefix, paint) {
-  const spans = highlightAnswer(source)
+function colorRows(rows, { source, spans }, prefix, paint) {
   if (!spans.length) return
-  let offset = -prefix.length, index = 0
+  let offset = prefix.endsWith('\n') ? 1 - prefix.length : -prefix.length, index = 0
   for (let i = 0; i < rows.length && index < spans.length; i++) {
     const row = rows[i]
     const end = offset + row.length
@@ -69,11 +69,15 @@ function colorRows(rows, source, prefix, paint) {
   }
 }
 
+function bubbleStyle(side, columns, bubbles) {
+  return columns >= 14 ? bubbles[side] ?? defaultBubbles[side] : 'plain'
+}
+
 // Measure the plain text before applying any theme colors.
-export function message(role, text, columns, paint, bubbles, highlight = false) {
+export function message(role, text, columns, paint, bubbles = {}, highlight = false) {
   const user = role === 'user'
   const side = user ? 'user' : 'neruko'
-  const style = columns >= 14 ? bubbles[side] : 'plain'
+  const style = bubbleStyle(side, columns, bubbles)
   const border = corners[style]
   const alignRight = user && bubbles.userAlign !== 'left'
   const rail = user ? (bubbles.userRail ?? '▐') : '▌'
@@ -83,17 +87,21 @@ export function message(role, text, columns, paint, bubbles, highlight = false) 
   const label = bubbles.heading ?? (style === 'powerline' ? 'Neruko \uE0B0' : 'Neruko:')
   const title = !user && border && bubbles.namePosition === 'border' ? '─ Neruko ' : ''
   const frame = border ? 4 : width(left + right)
-  const limit = columns - (columns >= 40 ? Math.floor(columns / 5) : 0)
+  // Reserving the scrollbar must never make the message wider.
+  const limit = Math.min(columns, Math.max(32, columns - Math.floor(columns / 5)))
   const above = !user && bubbles.namePosition === 'above'
   const inline = !user && !title && !above
   const prefix = inline ? label + ' ' : ''
-  const bodyText = clean(text.trimEnd())
-  const rows = wrap(prefix + bodyText, Math.max(2, limit - frame))
+  const bodyText = clean(user ? text : text.trimEnd())
+  const room = Math.max(2, limit - frame)
+  const answer = !user && (highlight || bodyText.includes('|')) && layoutAnswer(bodyText, room, highlight)
+  const lead = prefix && answer?.startsWithTable ? label + '\n' : prefix
+  const rows = wrap(lead + (answer?.source ?? bodyText), room)
   const heading = above ? wrap(bubbles.heading ?? 'Neruko', limit).map(row => paint(side, row)) : []
   // Leave at least one horizontal stroke between the title and the corner.
   const size = rows.reduce((n, row) => Math.max(n, width(row)), Math.max(0, title.length - 1))
   const pad = alignRight ? ' '.repeat(Math.max(0, columns - size - frame)) : ''
-  if (!user && highlight) colorRows(rows, bodyText, prefix, paint)
+  if (!user && highlight) colorRows(rows, answer, lead, paint)
   if (inline && rows[0].startsWith(label)) {
     rows[0] = paint(side, label) + rows[0].slice(label.length)
   }
@@ -107,7 +115,9 @@ export function message(role, text, columns, paint, bubbles, highlight = false) 
   const edge = paint(side, '│')
   const lines = [...heading, pad + paint(side, tl + title + rule.slice(title.length) + tr)]
   for (const row of rows) {
-    lines.push(pad + edge + ' ' + row + ' '.repeat(size - width(row) + 1) + edge)
+    const content = ' ' + row + ' '.repeat(size - width(row) + 1)
+    const body = user ? paint('userBackground', paint('userText', content)) : content
+    lines.push(pad + edge + body + edge)
   }
   lines.push(pad + paint(side, bl + rule + br))
   return lines
@@ -306,15 +316,19 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         if (notice.after === after) append(wrap(notice.text, columns))
       }
     }
+    const framedUser = Boolean(corners[bubbleStyle('user', columns, bubbles)])
     let last
     for (const entry of held ?? view.entries) {
       appendNotices(last)
       last = entry.id
-      marks.push({ row: rows.length, id: entry.id, user: entry.role === 'user' })
+      const user = entry.role === 'user'
+      // Reuse the preceding message's trailing gap, including across history pages.
+      if (user && framedUser && rows.at(-1) !== '') rows.push('')
+      marks.push({ row: rows.length, id: entry.id, user })
       const lines = cache.get(entry.id) ?? message(entry.role, entry.text, columns, paint, bubbles, highlight)
       visible.set(entry.id, lines)
       append(lines)
-      if (entry.role !== 'user') rows.push('')
+      if (!user || framedUser) rows.push('')
     }
     cache = visible
     replyRow = rows.length

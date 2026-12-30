@@ -20,10 +20,31 @@ function location({ address, cwd }) {
   return { machine: address.includes('/') ? address.split('/')[0] : 'local', cwd }
 }
 
+function createdTime(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
 export function projects(db, run) {
+  // Keep the four-column projects table usable by older hosts. Existing rows start at 1.
   db.exec(`CREATE TABLE IF NOT EXISTS projects (
     name TEXT PRIMARY KEY, machine TEXT NOT NULL, cwd TEXT NOT NULL, address TEXT UNIQUE
-  )`)
+  );
+  CREATE TABLE IF NOT EXISTS binding_versions(name TEXT PRIMARY KEY, version INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS binding_sessions(name TEXT PRIMARY KEY, created_ms INTEGER NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS project_session_reset AFTER UPDATE OF machine,cwd,address ON projects BEGIN
+    DELETE FROM binding_sessions WHERE name=NEW.name;
+  END;
+  CREATE TRIGGER IF NOT EXISTS project_session_insert AFTER INSERT ON projects BEGIN
+    DELETE FROM binding_sessions WHERE name=NEW.name;
+  END;
+  CREATE TRIGGER IF NOT EXISTS project_rebound AFTER UPDATE OF machine,cwd,address ON projects BEGIN
+    INSERT INTO binding_versions VALUES (NEW.name,2)
+    ON CONFLICT(name) DO UPDATE SET version=version+1;
+  END`)
+  const version = 'COALESCE((SELECT version FROM binding_versions WHERE name=projects.name),1)'
+  const binding = name => db.prepare(`SELECT *, ${version} AS bindingVersion,
+    (SELECT created_ms FROM binding_sessions WHERE name=projects.name) AS boundCreatedMs
+    FROM projects WHERE name=?`).get(name)
   const list = () => db.prepare('SELECT * FROM projects ORDER BY name').all()
   const find = name => db.prepare('SELECT * FROM projects WHERE name=?').get(name)
   function get(name) {
@@ -32,6 +53,14 @@ export function projects(db, run) {
     return project
   }
   function discover(address, verifySession = false) {
+    const rows = lookup(address)
+    if (address === undefined || !rows.length) return rows
+    const [{ createdMs, ...summary }] = rows
+    if (!verifySession) return [summary]
+    if (!createdMs) throw new ProjectError('无法核对 Herdr 会话创建时间')
+    return rows
+  }
+  function lookup(address) {
     const live = run('ls', '--json').terminals.filter(t =>
       t?.agent === 'pi' && t.state === 'live' && validAddress(t.address))
     function summary(t, cwd) {
@@ -46,13 +75,7 @@ export function projects(db, run) {
     if (detail?.address !== address) throw new ProjectError('Herdr 会话地址不符')
     if ((detail.agent && detail.agent !== 'pi') || (detail.state && detail.state !== 'live'))
       throw new ProjectError('Herdr 会话状态已改变')
-    const result = summary(target, detail.foreground?.cwd)
-    if (verifySession) {
-      if (!Number.isSafeInteger(detail.created_ms) || detail.created_ms <= 0)
-        throw new ProjectError('无法核对 Herdr 会话创建时间')
-      result.createdMs = detail.created_ms
-    }
-    return [result]
+    return [{ ...summary(target, detail.foreground?.cwd), createdMs: createdTime(detail.created_ms) }]
   }
   function validate(name, machine, cwd) {
     if (![name, machine].every(validProjectName) || !cwd || !isAbsolute(cwd))
@@ -65,23 +88,35 @@ export function projects(db, run) {
     return get(name)
   }
   function adopt(name, address) {
-    const previous = find(name)
+    const previous = binding(name)
     if (!validAddress(address)) throw new ProjectError('Herdr 会话地址无效')
-    const [target] = discover(address)
+    const [target] = lookup(address)
     if (!target) throw new ProjectError('未找到在线 Pi 会话')
     return bind(name, target, previous)
   }
-  function bind(name, target, previous) {
-    const { address } = target
-    validate(name, target.machine, target.cwd)
-    const saved = previous
-      ? db.prepare(`UPDATE projects SET machine=?,cwd=?,address=?
-          WHERE name=? AND machine=? AND cwd=? AND address IS ? RETURNING *`)
-        .get(target.machine, target.cwd, address, name, previous.machine, previous.cwd, previous.address)
-      : db.prepare('INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *')
-        .get(name, target.machine, target.cwd, address)
-    if (!saved) throw new ProjectError('项目绑定已改变，请重新核对')
-    return saved
+  function bind(name, target, previous, changed = '项目绑定已改变，请重新核对') {
+    const { address, machine, cwd, createdMs } = target
+    validate(name, machine, cwd)
+    db.exec('SAVEPOINT bind_project')
+    try {
+      const saved = previous
+        ? db.prepare(`UPDATE projects SET machine=?,cwd=?,address=?
+            WHERE name=? AND ${version}=? RETURNING *`)
+          .get(machine, cwd, address, name, previous.bindingVersion)
+        : db.prepare('INSERT INTO projects VALUES (?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *')
+          .get(name, machine, cwd, address)
+      if (!saved) throw new ProjectError(changed)
+      if (createdMs) db.prepare('INSERT INTO binding_sessions VALUES (?,?)').run(name, createdMs)
+      db.exec('RELEASE bind_project')
+      return saved
+    } catch (cause) {
+      db.exec('ROLLBACK TO bind_project; RELEASE bind_project')
+      throw cause
+    }
+  }
+  function checkSession(binding, createdMs) {
+    if (binding.boundCreatedMs !== null && binding.boundCreatedMs !== createdMs)
+      throw new ProjectError('Herdr 会话已改变，请重新绑定')
   }
   function review(snapshot, peer, confirm = false) {
     const { kind, project, address, previous } = snapshot
@@ -89,8 +124,10 @@ export function projects(db, run) {
     if (!target) throw new ProjectError('未找到在线 Pi 会话')
     const { machine, cwd, createdMs } = target
     validate(project, machine, cwd)
-    const current = find(project)
-    if (current?.name !== previous?.name || current?.address !== previous?.address ||
+    const current = binding(project)
+    const bindingVersion = current?.bindingVersion ?? 0
+    if ((confirm && Object.hasOwn(snapshot, 'bindingVersion') && snapshot.bindingVersion !== bindingVersion) ||
+        current?.name !== previous?.name || current?.address !== previous?.address ||
         current?.machine !== previous?.machine || current?.cwd !== previous?.cwd)
       throw new ProjectError('项目绑定已改变，请重新核对')
     if (kind === 'send' && previous?.address !== address)
@@ -99,30 +136,46 @@ export function projects(db, run) {
       throw new ProjectError('会话位置与登记不符，请重新核对')
     if (kind === 'adopt' && db.prepare('SELECT 1 FROM projects WHERE address=? AND name<>?').get(address, project))
       throw new ProjectError('该地址已绑定其他项目')
-    if (!confirm) return { ...snapshot, machine, cwd, ...(peer ? {} : { createdMs }) }
+    const herdrSend = kind === 'send' && !peer
+    if (herdrSend) checkSession(current, createdMs)
+    if (!confirm) return { ...snapshot, bindingVersion, machine, cwd, ...(peer ? {} : { createdMs }),
+      ...(herdrSend ? { boundCreatedMs: current.boundCreatedMs } : {}) }
     if (machine !== snapshot.machine || cwd !== snapshot.cwd || createdMs !== snapshot.createdMs)
       throw new ProjectError('会话或位置已改变，请重新核对')
-    if (kind === 'adopt') return bind(project, target, previous)
+    if (kind === 'adopt') return bind(project, target, current)
     if (peer) return peer
-    try { run('send', '--json', '--', address, snapshot.text) } catch {
-      throw Object.assign(new ProjectError('Herdr 投递结果未知，请先核对再发送'), { code: 'outcome_unknown' })
+    return send(address, snapshot.text)
+  }
+  function send(address, message) {
+    let receipt
+    try { receipt = run('send', '--json', '--', address, message) } catch (cause) {
+      if (cause instanceof ProjectError) throw cause
+      // An interrupted command may already have delivered the message.
     }
-    return { address, sent: true }
+    if (receipt?.sent === false || receipt?.ok === false || receipt?.success === false || receipt?.error)
+      throw new ProjectError('Herdr 投递失败，请核对会话状态')
+    // SendResult.turn records input delivery. started only describes subsequent activity.
+    if (receipt?.sent === true || (Number.isSafeInteger(receipt?.turn) && receipt.turn >= 0))
+      return { address, sent: true }
+    throw Object.assign(new ProjectError('Herdr 投递结果未知，请先核对再发送'), { code: 'outcome_unknown' })
   }
   function lead(name, message) {
-    const p = get(name)
+    const p = binding(name)
+    if (!p) throw new ProjectError('项目未登记')
     if (p.address && !validAddress(p.address)) throw new ProjectError('项目绑定已改变，请重新核对')
-    const target = p.address && discover(p.address)[0]
-    const current = get(name)
-    if (current.address !== p.address || current.machine !== p.machine || current.cwd !== p.cwd)
+    const target = p.address && lookup(p.address)[0]
+    if (binding(name)?.bindingVersion !== p.bindingVersion)
       throw new ProjectError('项目绑定已改变，请重新核对')
     if (target && (target.machine !== p.machine || target.cwd !== p.cwd)) throw new ProjectError('会话位置变化，请重新绑定')
+    if (target) checkSession(p, target.createdMs)
     if (message !== undefined) {
       if (!target || !message.trim()) throw new ProjectError('先用 start 启动 Lead 或用 adopt 绑定，再发送非空消息')
-      run('send', '--json', '--', p.address, message)
-      return { address: p.address, sent: true }
+      return send(p.address, message)
     }
-    if (target) return target
+    if (target) {
+      const { createdMs, ...summary } = target
+      return summary
+    }
     const remote = p.machine === 'local' ? [] : ['--on', p.machine]
     // The daemon's PATH may lack both pi and the Node executable used by its launcher.
     const launcher = p.machine === 'local' && process.platform !== 'win32'
@@ -130,13 +183,11 @@ export function projects(db, run) {
     const started = run('run', '--json', '--bg', '--no-parent', ...remote, '--cwd', p.cwd,
       '--label', `neruko.project=${name}`, '--', ...launcher, '/skill:lead')
     if (!started.address) throw new ProjectError('Herdr 未返回地址')
-    if (location(started).machine !== p.machine || started.cwd !== p.cwd)
+    const position = location(started)
+    if (position.machine !== p.machine || position.cwd !== p.cwd)
       throw new ProjectError(`启动位置与登记不符，未绑定 ${started.address}，请核对实际进程`)
-    const updated = db.prepare(`UPDATE projects SET address=?
-      WHERE name=? AND machine=? AND cwd=? AND address IS ?`)
-      .run(started.address, name, p.machine, p.cwd, p.address)
-    if (!updated.changes) throw new ProjectError(`项目绑定已改变，未绑定 ${started.address}，请核对实际进程`)
-    return { ...p, address: started.address }
+    const session = { ...position, address: started.address, createdMs: createdTime(started.created_ms) }
+    return { ...bind(name, session, p, `项目绑定已改变，未绑定 ${started.address}，请核对实际进程`) }
   }
   function self(cwd) {
     const name = 'neruko-dev'

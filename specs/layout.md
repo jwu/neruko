@@ -8,8 +8,9 @@
 | [src/cli.js](../src/cli.js) | 选择启动方式，连接或启动 Host，分派独立事件进程 |
 | [src/terminal-input.js](../src/terminal-input.js)、[src/terminal-scroll.js](../src/terminal-scroll.js) | 前者分离鼠标报告和导航按键，后者跟踪消息位置、滚动条和自动跟随状态 |
 | [src/terminal-avatar.js](../src/terminal-avatar.js) | 将[趴姿原画](../assets/neruko-perch.json)绘制为透明像素动画，图片协议不可用时用四行前景字符代替 |
-| [src/terminal-highlight.js](../src/terminal-highlight.js) | 按 Markdown 和代码语法标出原文范围，换行后由全屏终端为回答着色 |
-| [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
+| [src/terminal-highlight.js](../src/terminal-highlight.js) | 识别全屏回答中的 Markdown 和代码，生成显示文本和样式范围，保留对话原文 |
+| [src/terminal-table.js](../src/terminal-table.js) | 按终端显示宽度对齐表格、折行，关闭高亮时仍排版表格。见[表格测试](../tests/terminal-table.test.js) |
+| [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色、背景色降级规则 |
 | [src/terminal-session.js](../src/terminal-session.js) | 让交互式聊天在重连期间保留输入和订阅，按连接区分新旧快照 |
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
 | [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅消息与退出清理 |
@@ -36,7 +37,7 @@
 - **允许局部覆盖**。用户只需写下希望改变的值。未指定的项沿用所选预设或内置默认值，删除覆盖后恢复继承。多处可设置同一项时，说明优先级和生效范围。
 - **保留扩展空间**。按职责隔离可替换的部分。新增同类选项时，旧配置仍有效，调用方无需按每个选项分别处理。先用具体需求验证扩展方式，再决定是否需要公开接口。
 
-以终端主题设计为例，客户端负责把界面用途映射到颜色。只改开屏标志的前景色时，正文和提示符沿用原有颜色，终端背景保持不变。删除该设置后，标志恢复所选预设或内置默认的颜色。新增配色无需修改 Host、对话记录或项目权限。主题按终端色深选择前景色，无色模式优先于单项覆盖，见[终端测试](../tests/terminal.test.js)。
+以终端主题设计为例，客户端负责把界面用途映射到颜色。只改开屏标志的前景色时，正文和提示符沿用原有颜色，终端背景保持不变。删除该设置后，标志恢复所选预设或内置默认的颜色。新增配色无需修改 Host、对话记录或项目权限。主题按终端色深选择前景色和用户气泡背景色，无色模式优先于单项覆盖，见[终端测试](../tests/terminal.test.js)。
 
 ## 多端分层
 
@@ -72,7 +73,7 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 | `wait(submissionId)` | 按提交编号等待回答，成功时返回 `{ text }`。断开连接只取消该客户端的等待 |
 | `watchConversation()` | 先返回当前可见的历史窗口、运行进度和排队状态，再持续更新。中途接入也能看到当前回答 |
 | `history({ before, limit })` | 按[历史分页](conversation.md#历史分页)读取更早的可见消息，返回 `{ entries, before }`。读取不改变订阅窗口 |
-| `watchActions()`、`decideAction(id, approve)` | 独立订阅[操作确认](authorization.md#单次操作确认)，返回全部未结请求和最近 20 条已结请求。提交决定只接受编号和布尔值，结果未知时不重试 |
+| `watchActions()`、`decideAction(id, approve)` | 独立订阅[操作记录](authorization.md#单次操作确认)，返回全部未结请求和最近 20 条已结请求。只有待确认项可提交决定，只接受编号和布尔值，结果未知时不重试 |
 | `watchInbox()` | 返回[完整待决列表](events.md#收件箱与提醒)及后续变化 |
 | 订阅句柄的 `stop()`、客户端的 `abortConversation()` | 前者只解除当前订阅。后者中止共享会话，多端接入时须单独授权。CLI 的 `stop` 调用 `shutdown`，请求停止整个 Host |
 | `brief`、`status` | Host 构造[对话快照](conversation.md#共享会话)。有提交时返回 `submissionId`，空简报返回 `{ empty: true }` |

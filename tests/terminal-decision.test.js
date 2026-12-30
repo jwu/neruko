@@ -68,7 +68,7 @@ test('另一端先处理不移交选择，重新打开核对改绑前后的目�
   await s.show(open)
   await s.show(right)
   s.actions.update([{ ...send, status: 'done' }, adopt])
-  assert.match(await s.show('\r'), /已完成/)
+  assert.match(await s.show('\r'), /已发送/)
   assert.deepEqual(s.calls, [])
   const view = await s.show(open)
   for (const text of ['old', 'lead0', '/tmp/old', 'remote', 'lead2']) assert.ok(view.includes(text), text)

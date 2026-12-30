@@ -46,7 +46,7 @@ const fs = require('node:fs')
 const method = process.argv[2]
 fs.appendFileSync(__dirname + '/calls', method + '\\n')
 const row = { cwd: '/old', address: 't1', agent: 'pi', state: 'live' }
-console.log(JSON.stringify(method === 'ls' ? { terminals: [row] } : { ...row, foreground: { cwd: '/album' } }))`, { mode: 0o700 })
+console.log(JSON.stringify(method === 'ls' ? { terminals: [row] } : method === 'send' ? { turn: 0 } : { ...row, foreground: { cwd: '/album' } }))`, { mode: 0o700 })
   const calls = () => readFileSync(join(dir, 'calls'), 'utf8')
   const adopt = address => client.call('adopt', { project, ...(address && { address }) })
   assert.equal((await client.call('discover', { address: 't1' }))[0].cwd, '/album')

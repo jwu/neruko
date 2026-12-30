@@ -11,7 +11,8 @@
 | [src/terminal-highlight.js](../src/terminal-highlight.js) | 按 Markdown 和代码语法标出原文范围，换行后由全屏终端为回答着色 |
 | [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
-| [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅已加载的消息与退出清理 |
+| [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅消息与退出清理 |
+| [src/timeline.js](../src/timeline.js) | 按消息 `id` 合并订阅和历史页，供客户端补读可见消息 |
 | [src/client.js](../src/client.js)、[src/local.js](../src/local.js) | 前者管理请求和订阅，后者通过本机 Unix 域套接字传输逐行 JSON |
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
 | [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和只读工具，后者提交对话、等待回答并筛选可见记录 |
@@ -60,13 +61,14 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 
 ### 同一个操作在各端的含义
 
-[本机客户端](../src/client.js)直接提供提交、等待、订阅和中止方法。其余操作通过 `call(method, params)` 调用[运行时](../src/host/runtime.js)和[操作表](../src/host/operations.js)。下表按操作名列出语义。操作回执说明请求是否受理，订阅更新反映工作进展。各端按结果类型和错误码分支，不解析终端文案。Host 只返回获准展示的字段，排除内部提示、工具原始输出、模型配置和原始异常。
+[本机客户端](../src/client.js)直接提供提交、等待、订阅、历史分页和中止方法。其余操作通过 `call(method, params)` 调用[运行时](../src/host/runtime.js)和[操作表](../src/host/operations.js)。下表按操作名列出语义。操作回执说明请求是否受理，订阅更新反映工作进展。各端按结果类型和错误码分支，不解析终端文案。Host 只返回获准展示的字段，排除内部提示、工具原始输出、模型配置和原始异常。
 
 | 操作示例 | 共享语义 |
 | --- | --- |
 | `submit({ requestId, text })` | 受理后返回 `submissionId`。同一会话的请求编号跨客户端唯一。仅重试同一次提交时沿用原 `requestId`，各端不能各自从 1 编号。正文中的 `/send` 只作文本。一次性 CLI 的 `ask` 可以等待最终结果 |
 | `wait(submissionId)` | 按提交编号等待回答，成功时返回 `{ text }`。断开连接只取消该客户端的等待 |
 | `watchConversation()` | 先返回当前可见的历史窗口、运行进度和排队状态，再持续更新。中途接入也能看到当前回答 |
+| `history({ before, limit })` | 按[历史分页](conversation.md#历史分页)读取更早的可见消息，返回 `{ entries, before }`。读取不改变订阅窗口 |
 | `watchInbox()` | 返回[完整待决列表](events.md#收件箱与提醒)及后续变化 |
 | 订阅句柄的 `stop()`、客户端的 `abortConversation()` | 前者只解除当前订阅。后者中止共享会话，多端接入时须单独授权。CLI 的 `stop` 调用 `shutdown`，请求停止整个 Host |
 | `brief`、`status` | Host 构造[对话快照](conversation.md#共享会话)。有提交时返回 `submissionId`，空简报返回 `{ empty: true }` |
@@ -75,6 +77,8 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 | `start({ project })`、`send({ project, text })` | 两项分开调用，多端接入时须分别授权。由 core 复查绑定，`send` 不隐式启动。投递成功只表示已发送。连接中断且结果未知时，客户端不自动重发 |
 | `send` 的参数校验 | 缺少正文或正文为空白时返回 `invalid_input`，不调用项目路由。现有 `lead(name, undefined)` 会走启动分支 |
 | `every({ project, periodMs, body })` | 周期用整数毫秒表示。Host 统一拒绝小于 1,000 毫秒的周期，避免绕过当前 CLI 的最短周期限制 |
+
+全屏终端用 `timeline(subscription, history)` 合并订阅和历史页。`loadEarlier()` 从已加载记录的最早边界向前补读，跳过仍有后续游标的空页。补读期间收到新快照时，客户端追加新消息，保留已经补读的历史和游标。相同 `id` 只显示一次，正文相同但 `id` 不同的消息分别保留。见[全屏终端操作](terminal.md#翻阅历史)。
 
 [本机传输](../src/local.js)要求套接字目录归当前用户所有，组和其他用户都没有访问权限。默认路径为数据目录下的 `.host/rpc`。路径过长时改用 `/tmp` 下按用户编号和数据目录区分的私有目录。能连接的本机进程都受信任，共享全部操作权限。当前没有远程监听或按客户端划分的权限。
 

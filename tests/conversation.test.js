@@ -7,9 +7,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context'
 import { createModels } from '@earendil-works/pi-ai'
-import { createRegistry, Harness } from '@earendil-works/pi-durable'
+import { CompactionEntry, createRegistry, Harness, ToolResultEntry, UserEntry } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { openAgent } from '../src/agent.js'
+import { historyQuery } from '../src/conversation.js'
 import { persona } from '../src/paths.js'
 
 async function setup(t) {
@@ -71,7 +72,7 @@ test('流中接入、独立停止、排队、去重和重开已完成的提交',
     views.push(view)
     if (view.partial === '你好') partial.resolve()
   }, partial.reject)
-  assert.deepEqual(views, [{ entries: [], running: false, failed: false, partial: '', queued: 0 }])
+  assert.deepEqual(views, [{ entries: [], before: null, running: false, failed: false, partial: '', queued: 0 }])
   const first = mock.answer()
   const input = { requestId: 'a', text: '问题' }
   const receipt = await agent.submit(input)
@@ -188,6 +189,42 @@ test('窗口滚动后，新订阅和已有订阅看到相同编号，监听失�
   await detach()
   await stop()
   await agent.abort()
+})
+
+test('重开后翻过整页工具输出，读到压缩前原文，不调用模型', { timeout: 10000 }, async t => {
+  const mock = await setup(t)
+  const storage = await openNodeSqliteStorage(join(mock.dir, 'chat.sqlite'))
+  const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, ctx)
+  const root = await harness.root(ctx)
+  const user = content => [{ role: 'user', content, timestamp: 1 }]
+  await root.commit(async tx => {
+    await tx.appendEntry(UserEntry, root.id, { model: user('压缩前原文') })
+    const kept = await tx.appendEntry(root.id, { kind: 'neruko.brief', model: user('内部提示') })
+    await tx.appendEntry(CompactionEntry, root.id, { head: kept.id, data: { reason: 'manual' }, model: user('内部摘要') })
+    await tx.appendEntry(root.id, { kind: 'neruko.status', model: user('内部提示') })
+    for (let i = 0; i < 100; i++) {
+      await tx.appendEntry(ToolResultEntry, root.id, { data: { diagnostics: [] }, model: [{ role: 'toolResult',
+        toolCallId: `call_${i}`, toolName: 'lookup', content: [{ type: 'text', text: '工具秘密' }], timestamp: 1 }] })
+    }
+    for (let i = 0; i < 100; i++) await tx.appendEntry(UserEntry, root.id, { model: user(String(i)) })
+  }, ctx)
+  await harness.close(ctx)
+  const agent = await mock.open()
+  let view
+  const stop = await agent.watch(value => { view = value }, assert.fail)
+  assert.equal(typeof view.before, 'string')
+  const history = (before, limit) => agent.history(historyQuery({ before, limit }))
+  const gap = await history(view.before)
+  assert.deepEqual(gap.entries, [])
+  assert.notEqual(gap.before, view.before)
+  const page = await history(gap.before, 2)
+  assert.deepEqual(page.entries.map(e => e.text), ['/brief', '/status'])
+  const first = await history(page.before, 1)
+  assert.deepEqual(first.entries.map(e => e.text), ['压缩前原文'])
+  assert.equal(first.before, null)
+  assert.doesNotMatch(JSON.stringify([gap, page, first]), /内部|工具秘密|lookup/)
+  assert.equal(mock.requests.length, 0)
+  await stop()
 })
 
 test('模型失败后保留排队数量，隔离原始错误', { timeout: 10000 }, async t => {

@@ -6,6 +6,16 @@ import { transcriptScroll } from './terminal-scroll.js'
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const clean = text => text.replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
 
+function fitLine(text, columns) {
+  let line = '', used = 0
+  for (const { segment } of graphemes.segment(clean(text).replaceAll('\n', ''))) {
+    used += width(segment)
+    if (used > columns) break
+    line += segment
+  }
+  return line
+}
+
 function wrap(text, columns) {
   const lines = []
   for (const paragraph of clean(text).split('\n')) {
@@ -221,6 +231,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
   let previous = [], history = [], scheduled, closed = false, scrollbar = false
   const notices = []
   let cache = new Map(), dirty = true
+  let loading = false, loadFailed = false, nearTop = false, unread = false
   let replyRow = 0, lift, step = 0, submitted = false
 
   const picture = portrait()
@@ -359,10 +370,13 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
         if (width(lines[i]) < columns) lines[i] += `\x1b[${columns}G` + paint('info', '┃')
       }
     }
-    const items = [!following && 'Ctrl+End ↓', view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean)
-    const status = items.join(' · ')
-    let rule = width(status) + 2 <= columns && status ? ` ${status} ` : ''
-    let left = '', image = ''
+    if (following) unread = false
+    const pagination = nearTop && (loading ? '正在加载历史' : loadFailed ? '读取失败，上翻重试'
+      : !start && view.before === null && '已到开头')
+    const items = [unread && '有新消息', pagination, !following && 'Ctrl+End ↓',
+      view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean)
+    let rule = items.length ? ` ${items.join(' · ')} ` : ''
+    let left = '', image = '', ruleSpace = columns
     if (avatar !== undefined) {
       if (graphics) {
         image = picture.place(avatar, lines.length + 1, !previous.length)
@@ -374,24 +388,29 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
       }
       // Keep the label beside the eyes, or beside the shorter hair row if narrow.
       const edge = graphics ? 19 : width(left)
+      ruleSpace -= edge
       const labelRow = lines.length - (columns >= edge + 13 ? 1 : 3)
       if (caption) {
         const indent = graphics ? edge + 2 : 2
         lines[labelRow] += ' '.repeat(indent) + paint('info', caption)
       }
       // Move counters that cannot fit on the divider up alongside the portrait.
-      if (columns - width(rule) < edge) {
+      if (width(rule) > ruleSpace) {
         const slots = [lines.length - 3, lines.length - 2, lines.length - 1].filter(i => !caption || i !== labelRow)
-        while (columns - width(rule) < edge && slots.length && items.length > 1) {
+        while (width(rule) > ruleSpace && slots.length && items.length > 1) {
           const item = items.pop()
           const row = slots.pop()
           const room = columns - Math.max(graphics ? edge : 0, width(lines[row]))
           if (width(item) <= room) lines[row] += ' '.repeat(columns - width(lines[row]) - width(item)) + paint('warning', item)
           rule = ` ${items.join(' · ')} `
         }
-        if (columns - width(rule) < edge) rule = following ? '' : ' ↓ '
       }
     } else image = picture.remove()
+    if (width(rule) > ruleSpace) {
+      while (items.length > 1 && width(items.join(' · ')) > ruleSpace) items.pop()
+      rule = items.join(' · ')
+      if (width(rule) > ruleSpace) rule = fitLine(loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
+    }
     if (height > 1) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
@@ -416,12 +435,34 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     cache.clear()
     invalidate()
   }
+  async function loadEarlier() {
+    if (loading || typeof view.before !== 'string') return
+    loading = true
+    loadFailed = false
+    try {
+      // The subscription delivers the merged snapshot, even if the reader moved on.
+      await conversation.loadEarlier()
+    } catch {
+      loadFailed = true
+    } finally {
+      loading = false
+      refresh()
+    }
+  }
+  function follow() {
+    nearTop = unread = false
+    scroll.follow()
+  }
   function navigate(event) {
     if (closed || (!mouse && event.x !== undefined)) return
     const columns = output.columns || 80
     const { room } = viewport(columns, output.rows || 24)
     if (event.type === 'press' && !scrollbar) return
-    scroll.move(event, history.length, room, columns)
+    const moved = scroll.move(event, history.length, room, columns, typeof view.before === 'string')
+    if (!moved) return
+    nearTop = moved.nearTop
+    if (nearTop) loadEarlier()
+    if (scroll.following) unread = false
     refresh()
   }
   function keypress(_, key) {
@@ -432,7 +473,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
       return
     }
     if (key?.name === 'pageup' || key?.name === 'pagedown') navigate({ type: key.name })
-    if (key?.name === 'return' || key?.name === 'enter') scroll.follow()
+    if (key?.name === 'return' || key?.name === 'enter') follow()
     refresh()
   }
   function terminate(signal) {
@@ -481,6 +522,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     if (closed) return
     const last = view.entries.at(-1)?.id
     const reply = next.entries.at(-1)
+    if (!scroll.following && reply && reply.id !== last) unread = true
     if (view.running && reply?.role === 'assistant' && reply.id !== last) {
       for (const notice of notices) {
         if (notice.after === last) notice.after = reply.id
@@ -508,7 +550,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
   draw()
   return text => {
     if (closed) return
-    scroll.follow()
+    follow()
     submitted = false
     land()
     notices.push({ text, after: view.entries.at(-1)?.id })

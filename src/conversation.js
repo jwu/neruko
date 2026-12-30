@@ -18,23 +18,42 @@ function userText(text) {
   }
 }
 
-function snapshot({ entries, docs }) {
-  const live = docs['pi.live']
-  const visible = []
-  for (const entry of entries) {
-    const { id, kind } = entry
-    if (kind === 'neruko.brief' || kind === 'neruko.status') {
-      visible.push({ id, role: 'user', text: kind === 'neruko.brief' ? '/brief' : '/status' })
-    } else if (UserEntry.is(entry)) {
-      visible.push({ id, role: 'user', text: userText(messageText(entry.model[0])) })
-    } else if (AssistantEntry.is(entry)) {
-      const message = entry.model[0]
-      if (message.stopReason !== 'stop' && message.stopReason !== 'length') continue
-      const text = messageText(message)
-      if (text) visible.push({ id, role: 'assistant', text })
-    }
+function visibleMessage(entry) {
+  const { id, kind } = entry
+  if (kind === 'neruko.brief' || kind === 'neruko.status') {
+    return { id, role: 'user', text: kind === 'neruko.brief' ? '/brief' : '/status' }
   }
-  return { entries: visible, running: Boolean(live.run), failed: Boolean(live.runFailure),
+  if (UserEntry.is(entry)) return { id, role: 'user', text: userText(messageText(entry.model[0])) }
+  if (AssistantEntry.is(entry)) {
+    const message = entry.model[0]
+    if (message.stopReason !== 'stop' && message.stopReason !== 'length') return
+    const text = messageText(message)
+    if (text) return { id, role: 'assistant', text }
+  }
+}
+
+function cursor(id) {
+  return id == null ? null : `v1:${id}`
+}
+
+function invalidCursor() {
+  throw Object.assign(Error('无效的历史游标'), { code: 'invalid_input' })
+}
+
+export function historyQuery({ before, limit = 50 }) {
+  if (typeof before !== 'string' || !/^v1:[1-9]\d{0,15}$/.test(before)) invalidCursor()
+  const maxEntryId = Number(before.slice(3))
+  if (!Number.isSafeInteger(maxEntryId)) invalidCursor()
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+    throw Object.assign(Error('历史页大小须为 1 到 100 的整数'), { code: 'invalid_input' })
+  }
+  return { maxEntryId, limit }
+}
+
+function snapshot({ entries, before, docs }) {
+  const live = docs['pi.live']
+  return { entries: entries.map(visibleMessage).filter(Boolean), before: cursor(before),
+    running: Boolean(live.run), failed: Boolean(live.runFailure),
     partial: messageText(live.generation?.message),
     queued: docs['pi.inbox'].items.filter(item => item.mode !== 'write').length }
 }
@@ -82,6 +101,18 @@ export function conversation(harness, root) {
       const text = messageText(answer.model[0])
       if (!text) throw Error('模型没有返回文字')
       return { text }
+    },
+    async history({ maxEntryId, limit }) {
+      // Durable 的 before 指向未读的第一条。多取一条作下页起点，编号允许有间隔。
+      const { items } = await root.entries({ maxEntryId, order: 'descending' }, 101, undefined, ctx)
+      if (items[0]?.id !== maxEntryId) invalidCursor()
+      const entries = []
+      let i = 0
+      while (i < items.length && i < 100 && entries.length < limit) {
+        const message = visibleMessage(items[i++])
+        if (message) entries.push(message)
+      }
+      return { entries: entries.reverse(), before: cursor(items[i]?.id) }
     },
     async watch(onValue, onError) {
       // 固定窗口，重连和持续订阅在同一提交上看到相同的历史范围。

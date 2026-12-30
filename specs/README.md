@@ -9,6 +9,7 @@
 | [GitHub 研发跟踪](github.md) | Issue、Project、Milestone 和本地任务的分工 |
 | [Lead](lead.md) | 角色、交接、候选与独立复核 |
 | [权限](authorization.md) | 谁能执行、哪些内容可出仓 |
+| [终端对话](terminal.md) | 布局、输入焦点、共享中止与两种窗口的状态样例 |
 | [对话](conversation.md) | 同一身份、重启和只读工具 |
 | [项目](projects.md) | 持久身份、会话地址与错投防护 |
 | [事件](events.md) | 分流、幂等、漏跑与补发 |

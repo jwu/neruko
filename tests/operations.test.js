@@ -11,7 +11,7 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-operations-'))
   const box = inbox(dir)
   t.after(() => { box.close(); rmSync(dir, { recursive: true, force: true }) })
-  return { dir, call: operations(dir, box) }
+  return { dir, box, call: operations(dir, box) }
 }
 const project = 'demo'
 const registration = { project, machine: 'local', cwd: '/repo' }
@@ -59,6 +59,8 @@ test('预览禁止真实项目操作，模拟列表、待决和提醒仍可用',
     ['self'], ['register', { ...registration, cwd: '/other' }], ['discover'],
     ['adopt', { project, address: 't1' }], ['start', { project }], ['send', { project, text: '禁止投递' }],
   ]) await assert.rejects(preview(method, params), { code: 'forbidden', message: /预览/ })
+  await assert.rejects(preview.prepare({ kind: 'adopt', project, address: 't1' }), { code: 'forbidden' })
+  await assert.rejects(preview.confirm({}), { code: 'forbidden' })
   assert.ok(!existsSync(join(dir, 'called')))
   assert.deepEqual(await preview('projects'), projects)
   const id = await preview('report', { lead: project, kind: 'ask', body: '确认' })
@@ -67,6 +69,42 @@ test('预览禁止真实项目操作，模拟列表、待决和提醒仍可用',
   assert.equal((await preview('recent'))[0].reply, '同意')
   await preview('at', { project, iso: '2020-01-01', body: '提醒' })
   assert.equal((await preview('tick')).length, 1)
+})
+
+test('确认使用持久化快照，直连改绑或重连后拒绝投递', async t => {
+  const { dir, box } = fixture(t)
+  const first = `direct:${crypto.randomUUID()}`, second = `direct:${crypto.randomUUID()}`
+  let peers = [first, second].map(address => ({ ...registration, address }))
+  const sent = []
+  const call = operations(dir, box, { link: { list: () => peers, send: (...args) => sent.push(args) } })
+  const adopt = { kind: 'adopt', project, address: first }
+  const send = { kind: 'send', project, text: '  --完整\n消息 ' }
+  for (const input of [null, {}, { kind: 'start', project }, { kind: 'adopt', project },
+    { ...adopt, previous: null }, { ...adopt, text: 'x' }, { ...send, address: first }, { ...send, text: ' ' }, send])
+    await assert.rejects(call.prepare(input), { code: 'invalid_input' })
+  peers[0].cwd = '/repo\n隐藏'
+  await assert.rejects(call.prepare(adopt), { code: 'invalid_input' })
+  peers[0].cwd = registration.cwd
+  const binding = await call.prepare(adopt)
+  assert.deepEqual(binding, { ...registration, ...adopt, previous: null })
+  await assert.rejects(call('confirm', binding), { code: 'forbidden' })
+  await assert.rejects(call('adopt', { project, address: first, previous: null }), { code: 'invalid_input' })
+  assert.deepEqual(await call('projects'), [])
+  await call.confirm(binding)
+  for (const text of ['a'.repeat(8193), '汉'.repeat(2731), 'x\r覆盖', 'x\x1b[2J', 'x\u202e', 'a\u200b', 'x\ud800'])
+    await assert.rejects(call.prepare({ ...send, text }), { code: 'invalid_input' })
+  const snapshot = await call.prepare(send)
+  assert.deepEqual(snapshot, JSON.parse(JSON.stringify(snapshot)))
+  assert.equal(snapshot.previous.address, first)
+  await assert.rejects(call.confirm({ ...snapshot, address: second }))
+  await call('adopt', { project, address: second })
+  await assert.rejects(call.confirm(snapshot), /绑定/)
+  const next = await call.prepare(send)
+  peers = peers.slice(0, 1)
+  await assert.rejects(call.confirm(next), /断开/)
+  await call('adopt', { project, address: first })
+  await call.confirm(JSON.parse(JSON.stringify(await call.prepare(send))))
+  assert.deepEqual(sent, [[first, send.text]])
 })
 
 test('首次回复、事件去重和定时器兼容原数据库', async t => {
@@ -109,14 +147,16 @@ const fs = require('node:fs')
 const args = process.argv.slice(2)
 process.chdir(__dirname)
 fs.appendFileSync('calls', JSON.stringify(args) + '\\n')
-if (fs.existsSync('fail')) throw Error('SECRET')
+if (fs.existsSync('fail') || (args[0] === 'send' && fs.existsSync('unknown'))) throw Error('SECRET')
 if (fs.existsSync('hold')) {
   fs.writeFileSync('waiting', '')
   const timeout = Date.now() + 5000
   while (fs.existsSync('hold') && Date.now() < timeout) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
   if (fs.existsSync('hold')) process.exit(1)
 }
-const pi = { address: 't1', cwd: '/repo', agent: 'pi', state: 'live', status: 'idle', private: 'SECRET' }
+const pi = { address: 't1', cwd: fs.existsSync('moved') ? '/other' : '/repo',
+  created_ms: fs.existsSync('replaced') ? 2 : 1, agent: 'pi', state: 'live', status: 'idle', private: 'SECRET' }
+if (fs.existsSync('missing')) delete pi.created_ms
 console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : { ...pi, foreground: { cwd: pi.cwd } }))
 `, { mode: 0o700 })
   process.env.PATH = dir
@@ -143,6 +183,35 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : { ...pi, for
   const send = () => call('send', { project, text: '--hello' })
   assert.deepEqual(await send(), { address: 't1', sent: true })
   assert.deepEqual(calls().at(-1), ['send', '--json', '--', 't1', '--hello'])
+  const adopt = { kind: 'adopt', project, address: 't1' }
+  const message = { kind: 'send', project, text: '--完整\n消息 ' }
+  for (const change of ['moved', 'replaced', 'missing']) {
+    const binding = await call.prepare(adopt)
+    const delivery = await call.prepare(message)
+    writeFileSync(join(dir, change), '')
+    await assert.rejects(call.confirm(binding), { code: 'invalid_input' })
+    await assert.rejects(call.confirm(delivery), { code: 'invalid_input' })
+    if (change === 'missing') await assert.rejects(call.prepare(adopt), /创建时间/)
+    rmSync(join(dir, change))
+  }
+  assert.equal(calls().filter(args => args[0] === 'send').length, 1)
+  const snapshot = await call.prepare(message)
+  assert.equal(snapshot.createdMs, 1)
+  assert.doesNotMatch(JSON.stringify(snapshot), /SECRET/)
+  const reopened = inbox(dir)
+  try { await operations(dir, reopened).confirm(JSON.parse(JSON.stringify(snapshot))) }
+  finally { reopened.close() }
+  assert.deepEqual(calls().slice(-3), [['ls', '--json'], ['get', 't1', '--json'], ['send', '--json', '--', 't1', message.text]])
+  writeFileSync(join(dir, 'unknown'), '')
+  await assert.rejects(call.confirm(JSON.parse(JSON.stringify(snapshot))), { code: 'outcome_unknown', message: /未知/ })
+  rmSync(join(dir, 'unknown'))
+  assert.equal(calls().filter(args => args[0] === 'send').length, 3)
+  for (const input of [adopt, message]) {
+    const pending = await call.prepare(input)
+    await hold(() => assert.rejects(call.confirm(pending), /绑定已改变/), () => call('register', registration))
+    assert.equal((await call('projects'))[0].address, null)
+    await call.confirm(await call.prepare(adopt))
+  }
   await hold(() => assert.rejects(send(), /绑定已改变/), () => call('register', registration))
   assert.equal(calls().at(-1)[0], 'get')
   await hold(() => assert.rejects(call('start', { project }), /未绑定 t1/),

@@ -36,7 +36,7 @@ export function createClient(transport) {
         watch,
         fail(error, disconnected) {
           if (handle) return finish(error)
-          if (disconnected && ['submit', 'start', 'send'].includes(method)) {
+          if (disconnected && ['submit', 'start', 'send', 'decideAction'].includes(method)) {
             const unknown = Error(`${method} 结果未知，请核对后再试`, { cause: error })
             if (method === 'submit') unknown.requestId = requestId
             reject(Object.assign(unknown, { code: 'outcome_unknown', method, frameId: id }))
@@ -67,7 +67,7 @@ export function createClient(transport) {
     })
   }
   const call = (method, params) => {
-    if (['unwatch', 'watchInbox', 'watchConversation'].includes(method))
+    if (['unwatch', 'watchInbox', 'watchConversation', 'watchActions'].includes(method))
       return Promise.reject(Error('请使用客户端的订阅方法与订阅句柄'))
     return request(method, params)
   }
@@ -78,6 +78,8 @@ export function createClient(transport) {
     history: ({ before, limit = 50 } = {}) => call('history', { before, limit }),
     watchConversation: () => request('watchConversation', {}, true),
     watchInbox: () => request('watchInbox', {}, true),
+    watchActions: () => request('watchActions', {}, true),
+    decideAction: (id, approve) => call('decideAction', { id, approve }),
     abortConversation: () => call('abortConversation'),
     get status() { return closed ? 'closed' : failure ? 'disconnected' : 'connected' },
     close() {

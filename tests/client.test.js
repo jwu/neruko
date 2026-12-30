@@ -27,7 +27,8 @@ test('丢失回执标记结果未知，保留各自编号，明确拒绝和断�
   receive({ id: 1, error: { code: 'invalid_input', message: '空' } })
   await assert.rejects(rejected, { code: 'invalid_input' })
   const sent = [client.submit({ text: '问题' }), client.submit({ text: '二', requestId: 'custom' }),
-    client.call('start', { project: 'a' }), client.call('send', { project: 'a', text: '您好' })]
+    client.call('start', { project: 'a' }), client.call('send', { project: 'a', text: '您好' }),
+    client.decideAction('one', true)]
   drop()
   await Promise.all(sent.map((result, index) => {
     const { id, method, params } = frames[index + 1]
@@ -36,7 +37,8 @@ test('丢失回执标记结果未知，保留各自编号，明确拒绝和断�
     return assert.rejects(result, expected)
   }))
   await assert.rejects(client.submit({ text: '离线' }), /断线/)
-  assert.equal(frames.length, 5)
+  assert.equal(frames.length, 6)
+  assert.deepEqual(frames.at(-1).params, { id: 'one', approve: true })
 })
 
 test('两种快照齐备才发布，重连后拒绝旧帧，也不重放操作', { timeout: 3000 }, async t => {
@@ -58,7 +60,8 @@ test('两种快照齐备才发布，重连后拒绝旧帧，也不重放操作',
   first.receive({ id: 2, value: [1, 2] })
   await sleep(0)
   assert.deepEqual(states, [{ status: 'connected', client: first.client, conversation: '回答中', inbox: [1, 2] }])
-  const pending = [first.client.submit({ text: '问题' }), first.client.call('send'), first.client.call('start')]
+  const pending = [first.client.submit({ text: '问题' }), first.client.call('send'), first.client.call('start'),
+    first.client.decideAction('two', true)]
   first.drop()
   await Promise.all(pending.map(p => assert.rejects(p, { code: 'outcome_unknown' })))
   await next.promise

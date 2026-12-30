@@ -208,7 +208,7 @@ function handleInterrupts(rl) {
 }
 
 async function chat(client, getTheme, preview) {
-  let conversation, inbox, rl, input
+  let conversation, inbox, actions, rl, input
   try {
     if (process.stdin.isTTY) {
       try {
@@ -226,12 +226,16 @@ async function chat(client, getTheme, preview) {
     const header = count => opening(count, theme, paint)
     let print
     if (full) {
+      if (!preview && client.watchActions) {
+        actions = await client.watchActions()
+        actions.decide = (id, approve) => client.decideAction(id, approve)
+      }
       input = screenInput(process.stdin)
       rl = createInterface({ input, terminal: true, prompt: '' })
       if (client.history && conversation.value.before !== undefined) {
         conversation = timeline(conversation, client.history)
       }
-      print = chatScreen(rl, conversation, inbox, paint, header, theme, banner)
+      print = chatScreen(rl, conversation, inbox, paint, header, theme, banner, actions)
     } else {
       if (banner) console.log(paint('warning', banner))
       console.log(header(pending.length))
@@ -255,6 +259,7 @@ async function chat(client, getTheme, preview) {
     if (rl) process.stdin.pause()
     conversation?.stop()
     inbox?.stop()
+    actions?.stop()
   }
 }
 

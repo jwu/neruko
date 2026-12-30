@@ -20,6 +20,23 @@ const fields = {
   periodMs: value => Number.isSafeInteger(value) && value >= 1000,
 }
 
+const unsafe = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
+function checkMessage(value) {
+  if (!text(value) || Buffer.byteLength(value) > 8192 || unsafe.test(value.replaceAll('\n', '')))
+    throw invalid('消息必须非空且不超过 8192 字节，除换行外不能包含控制字符')
+}
+function checkSnapshot(snapshot) {
+  const { kind, project, address, previous, createdMs } = snapshot ?? {}
+  const location = row => validProjectName(row.machine) && fields.cwd(row.cwd) && !unsafe.test(row.cwd)
+  if (!['adopt', 'send'].includes(kind) || !validProjectName(project) || !agentAddress(address) ||
+      !location(snapshot) || (previous !== null && (previous?.name !== project || !location(previous) ||
+        (previous.address !== null && !agentAddress(previous.address)))) ||
+      (address.startsWith('direct:') ? createdMs !== undefined : !Number.isSafeInteger(createdMs) || createdMs <= 0))
+    throw invalid('待确认操作或会话位置无效，请重新核对')
+  if (kind === 'send') checkMessage(snapshot.text)
+  return snapshot
+}
+
 // Keep blocking hc calls and their binding checks on the same worker connection.
 function external(dir, method, params) {
   return new Promise((resolve, reject) => {
@@ -27,12 +44,15 @@ function external(dir, method, params) {
       workerData: { dir, method, ...params },
     })
     const failed = () => reject(new OperationError('operation_failed', 'Herdr 操作失败，请核对会话状态'))
+    const lost = () => method === 'confirm' && params.snapshot.kind === 'send'
+      ? reject(new OperationError('outcome_unknown', 'Herdr 投递结果未知，请先核对再发送')) : failed()
     let response
     worker.once('message', value => { response = value })
-    worker.once('error', failed)
+    worker.once('error', lost)
     worker.once('exit', code => {
-      if (code || !response) return failed()
+      if (code || !response) return lost()
       if ('result' in response) resolve(response.result)
+      else if (response.code === 'outcome_unknown') reject(new OperationError(response.code, response.problem))
       else if (response.problem) reject(invalid(response.problem))
       else failed()
     })
@@ -86,11 +106,11 @@ export function operations(dir, box, { preview = false, link } = {}) {
     report: [['lead', 'kind', 'body'], p => box.report(p.lead, p.kind, p.body)],
     replies: [['lead'], p => box.replies(p.lead)],
   }))
-  return async (method, params = {}) => {
-    if (preview && ['self', 'register', 'adopt', 'discover', 'start', 'send'].includes(method))
+  function checkPreview(method) {
+    if (preview && ['self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
       throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
-    if (!handlers.has(method)) throw new OperationError('forbidden', '不允许该操作')
-    const [keys, run] = handlers.get(method)
+  }
+  function validate(method, params, keys) {
     if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).some(k => !keys.includes(k)))
       throw invalid('操作参数无效')
     const input = {}
@@ -102,6 +122,9 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if (!Object.hasOwn(params, key) || !valid) throw invalid(`参数 ${key} 无效`)
       input[key] = value
     }
+    return input
+  }
+  async function invoke(method, run, input) {
     try { return await run(input) } catch (error) {
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
       if (error instanceof OperationError) throw error
@@ -111,4 +134,26 @@ export function operations(dir, box, { preview = false, link } = {}) {
       throw new OperationError('operation_failed', '操作失败，请检查本地服务')
     }
   }
+  async function execute(method, params = {}) {
+    checkPreview(method)
+    if (!handlers.has(method)) throw new OperationError('forbidden', '不允许该操作')
+    const [keys, run] = handlers.get(method)
+    return invoke(method, run, validate(method, params, keys))
+  }
+  // Host-only entry points. RPC methods never accept a saved snapshot.
+  execute.prepare = async request => {
+    checkPreview('prepare')
+    if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('操作参数无效')
+    const { kind, ...params } = request
+    if (!['adopt', 'send'].includes(kind) || (kind === 'adopt' && !agentAddress(params.address)))
+      throw invalid('请指定绑定地址或发送消息')
+    const input = validate(kind, params, handlers.get(kind)[0])
+    if (kind === 'send') checkMessage(input.text)
+    return checkSnapshot(await invoke('prepare', routes.prepare, { kind, ...input }))
+  }
+  execute.confirm = async snapshot => {
+    checkPreview('confirm')
+    return invoke('confirm', routes.confirm, checkSnapshot(snapshot))
+  }
+  return execute
 }

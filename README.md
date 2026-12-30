@@ -8,7 +8,7 @@ Neruko 是一个运行在终端里的个人 AI 助手，帮你在一个对话里
 
 ## 我只跟 Neruko 聊
 
-每个项目由自己的 Lead 负责。想让博客项目检查部署结果，在对话里输入 `/send blog 检查部署结果`。
+每个项目由自己的 Lead 负责。绑定博客项目后，可以直接说「请让 blog 的 Lead 检查部署结果」，再按 `Ctrl+G` [核对并确认](GUIDE.md#确认绑定和发信)。也可以输入 `/send blog 检查部署结果` 直接发送。
 
 <p align="center">
   <img src="assets/architecture.png" width="600" alt="你在终端与 Neruko 对话，用 /send 指定要联系的项目 Lead，例如游戏开发、博客或公众号。">

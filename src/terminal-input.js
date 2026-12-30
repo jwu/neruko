@@ -40,6 +40,26 @@ function mouseEvent(code, steps) {
   }
 }
 
+// Readline also listens for keypress. Consume modal keys before it can edit
+// the draft, submit a line, or raise SIGINT. Paste markers may span chunks.
+export function guardDecisionKeys(rl, handle, draftBreak) {
+  let pasting = false
+  function guard(text, key) {
+    const sequence = key.sequence
+    if (key.name === 'paste-start' || key.name === 'paste-end') {
+      pasting = key.name === 'paste-start'
+    } else if (pasting) {
+      if (!handle('paste')) {
+        if (sequence === '\r' || sequence === '\n') rl.write(draftBreak)
+        else if (text && !/[\x00-\x1f\x7f-\x9f]/.test(text)) return
+      }
+    } else if (!handle(sequence)) return
+    Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
+  }
+  rl.input.prependListener('keypress', guard)
+  rl.once('close', () => rl.input.off('keypress', guard))
+}
+
 export function screenInput(source) {
   const steps = wheelSteps()
   let pending = '', timer

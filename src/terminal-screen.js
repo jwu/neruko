@@ -1,6 +1,8 @@
 import width from 'string-width'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
 import { highlightAnswer } from './terminal-highlight.js'
+import { guardDecisionKeys } from './terminal-input.js'
+import { terminalDecision } from './terminal-decision.js'
 import { transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -221,7 +223,7 @@ const idleFrames = [
   [600, '（-_-）', ' .'],
 ]
 
-export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, banner = '') {
+export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, banner = '', actions) {
   const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
   const scroll = transcriptScroll()
@@ -234,6 +236,15 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let held, missing = false
   let loading = false, loadFailed = false, nearTop = false, unread = false
   let replyRow = 0, lift, step = 0, submitted = false
+
+  function notice(text) {
+    if (closed) return
+    notices.push({ text, after: view.entries.at(-1)?.id })
+    if (notices.length > 20) notices.shift()
+    invalidate()
+  }
+  const decision = actions && terminalDecision(actions, refresh, notice, wrap, fitLine, paint)
+  decision?.setOffline(view.offline)
 
   const picture = portrait()
   const gaze = followDraft(refresh)
@@ -327,6 +338,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         else break
       }
     }
+    if (decision?.hint && labels.length < height - 1) labels.push(fitLine(decision.hint, columns))
     const input = draft(rl, columns, height - labels.length, paint)
     if (labels.length) {
       input.lines.unshift(...labels.map(line => paint('warning', line)))
@@ -361,6 +373,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     scheduled = undefined
     if (closed || rl.closed) return
     const columns = output.columns || 80, height = output.rows || 24
+    const panel = decision?.panel(columns, height, banner)
+    if (panel) {
+      while (panel.length < height) panel.push('')
+      return render(panel, picture.remove(), height, columns)
+    }
     const { input, active, face, suffix, room, gap, avatar, caption } = viewport(columns, height)
     if (dirty) rebuild(columns - Number(scrollbar && columns > 1))
     const overflow = columns >= 16 && room > 1 && history.length > room
@@ -432,12 +449,16 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (height > input.lines.length) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
+    render(lines, image, cursorRow, input.cursor + 1)
+  }
+
+  function render(lines, image, cursorRow, cursorColumn) {
     let frame = ''
     for (const [i, line] of lines.entries()) {
       if (line !== previous[i]) frame += `\x1b[${i + 1};1H\x1b[2K${line}`
     }
     previous = lines
-    const update = frame + image + `\x1b[${cursorRow};${input.cursor + 1}H`
+    const update = frame + image + `\x1b[${cursorRow};${cursorColumn}H`
     output.write(image ? `\x1b[?2026h${update}\x1b[?2026l` : update)
   }
 
@@ -449,6 +470,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     refresh()
   }
   function resize() {
+    decision?.resize()
     previous = []
     cache.clear()
     invalidate()
@@ -483,7 +505,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     scroll.follow()
   }
   function navigate(event) {
-    if (closed || (!mouse && event.x !== undefined)) return
+    if (closed || decision?.active || (!mouse && event.x !== undefined)) return
     const columns = output.columns || 80
     const { room } = viewport(columns, output.rows || 24)
     if (event.type === 'press' && !scrollbar) return
@@ -533,6 +555,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     process.off('SIGINT', terminate)
     process.off('SIGTERM', terminate)
     if (mouse) output.write('\x1b[?1006l\x1b[?1002l\x1b[?1000l')
+    if (decision) output.write('\x1b[?2004l')
     output.write('\x1b[<u\x1b[?1049l')
   }
   // Push disambiguation only in the alternate screen, then pop it on exit.
@@ -545,6 +568,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   if (characters) {
     rl.input.once('graphics', enableGraphics)
     output.write(graphicsQuery)
+  }
+  if (decision) {
+    output.write('\x1b[?2004h')
+    guardDecisionKeys(rl, decision.key, draftBreak)
   }
   rl.on('line', submit)
   rl.input.on('keypress', keypress)
@@ -582,6 +609,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       cache.clear()
     }
     view = next
+    decision?.setOffline(view.offline)
     if (held && !view.offline) {
       const id = scroll.anchorId
       if (id === undefined || view.entries.some(entry => entry.id === id)) finishRecovery()
@@ -601,8 +629,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     follow()
     submitted = false
     land()
-    notices.push({ text, after: view.entries.at(-1)?.id })
-    if (notices.length > 20) notices.shift()
-    invalidate()
+    notice(text)
   }
 }

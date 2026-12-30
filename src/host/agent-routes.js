@@ -47,5 +47,20 @@ export function agentRoutes(registry, link, herdr) {
     if (method === 'start') return peer
     return link.send(target.address, params.text)
   }
-  return { discover, adopt, contact }
+  function prepare(input) {
+    const existing = registry.list().find(row => row.name === input.project)
+    const previous = existing ? { ...existing } : null
+    const address = input.kind === 'send' ? previous?.address : input.address
+    if (!agentAddress(address)) throw new ProjectError('请先绑定在线 Lead')
+    const snapshot = { ...input, address, previous }
+    if (!direct(address)) return herdr('prepare', { snapshot })
+    return registry.review(snapshot, match(input.project, address))
+  }
+  function confirm(snapshot) {
+    const { project, address, kind, text } = snapshot
+    if (!direct(address)) return herdr('confirm', { snapshot })
+    const result = registry.review(snapshot, match(project, address), true)
+    return kind === 'send' ? link.send(address, text) : result
+  }
+  return { discover, adopt, contact, prepare, confirm }
 }

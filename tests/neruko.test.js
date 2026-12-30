@@ -52,7 +52,7 @@ test('Lead 可并发回报，只有待决项能回复且不能覆盖', t => {
   assert.equal(b.replies('游戏')[0].reply, '周六')
 })
 
-async function mockModel(t, dir, lookup) {
+async function mockModel(t, dir, call) {
   const requests = []
   const server = createServer(async (req, res) => {
     let body = ''
@@ -60,9 +60,9 @@ async function mockModel(t, dir, lookup) {
     const request = JSON.parse(body)
     requests.push(request)
     const last = request.messages.at(-1)
-    const args = last.role === 'user' && lookup?.(last.content)
+    const { name, args } = (last.role === 'user' && call?.(last.content)) || {}
     const delta = args ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function',
-      function: { name: 'lookup', arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: '好呀' }
+      function: { name, arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: '好呀' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const chunk = { id: 'chatcmpl-test', object: 'chat.completion.chunk', model: 'mock', created: 1,
       choices: [{ index: 0, delta, finish_reason: args ? 'tool_calls' : 'stop' }] }
@@ -83,7 +83,7 @@ async function mockModel(t, dir, lookup) {
 test('agents 只读查询区分在线候选、未知地址和不可用，重开预览不沿用发现服务', async t => {
   const dir = temp(t)
   const { env, requests } = await mockModel(t, dir, text => text === '闲聊' ? undefined :
-    { view: 'agents', address: text === '列出在线 Agent' ? undefined : text })
+    { name: 'lookup', args: { view: 'agents', address: text === '列出在线 Agent' ? undefined : text } })
   const original = process.env
   process.env = env
   t.after(() => { process.env = original })
@@ -129,6 +129,88 @@ test('agents 只读查询区分在线候选、未知地址和不可用，重开�
     agent = await openAgent(dir, box)
     assert.deepEqual(await ask('host/pi'), { state: 'unavailable', agents: [] })
     assert.deepEqual(calls, [undefined, 'host/pi', undefined, direct, 'mismatch', 'missing', 'error'])
+  } finally {
+    await agent.close()
+  }
+})
+
+test('模型只可提议绑定或发信，重开预览不沿用提议权限', async t => {
+  const dir = temp(t)
+  const { env, requests } = await mockModel(t, dir, text => JSON.parse(text))
+  const original = process.env
+  process.env = env
+  t.after(() => { process.env = original })
+  const box = { registry: { list: () => [] } }
+  const rows = []
+  const actions = {
+    list: () => rows,
+    async propose(args) {
+      const row = { id: String(rows.length + 1), status: 'pending', ...args }
+      rows.push(row)
+      return row
+    },
+  }
+  let agent = await openAgent(dir, box, undefined, actions)
+  const call = async (name, args) => {
+    const { submissionId } = await agent.submit({ text: JSON.stringify({ name, args }), requestId: `q${requests.length}` })
+    await agent.wait(submissionId)
+    return requests.at(-1).messages.at(-1).content
+  }
+  const adopt = { kind: 'adopt', project: 'demo', address: 'host/pi' }
+  const send = { kind: 'send', project: 'demo', text: '请核对\n编号 7 的结论。' }
+  try {
+    assert.deepEqual(JSON.parse(await call('lookup', { view: 'actions' })), [])
+    assert.deepEqual(requests[0].tools.map(tool => tool.function.name), ['lookup', 'propose'])
+    assert.deepEqual(JSON.parse(await call('propose', adopt)), { id: '1', status: 'pending', ...adopt })
+    assert.deepEqual(JSON.parse(await call('propose', send)), { id: '2', status: 'pending', ...send })
+    for (const invalid of [{ ...send, kind: 'approve' }, { ...send, text: ' ' }, { ...adopt, address: undefined },
+      { ...send, address: 'other' }, { ...adopt, text: 'send' }, { ...send, status: 'done' }]) {
+      await call('propose', invalid)
+    }
+    assert.deepEqual(JSON.parse(await call('lookup', { view: 'actions' })), rows)
+    assert.equal(rows.length, 2)
+    const propose = actions.propose
+    for (const code of ['invalid_input', 'operation_failed', 'internal']) {
+      actions.propose = async () => { throw Object.assign(Error('模拟错误详情'), { code }) }
+      const result = await call('propose', send)
+      assert.equal(result.includes('模拟错误详情'), code !== 'internal')
+    }
+    actions.propose = propose
+    actions.list = () => { throw Error('隐藏数据库错误') }
+    assert.doesNotMatch(await call('lookup', { view: 'actions' }), /隐藏数据库错误/)
+    await agent.close()
+    agent = await openAgent(dir, box)
+    await call('propose', send)
+    const tools = requests.at(-1).tools.map(tool => tool.function)
+    assert.deepEqual(tools.map(tool => tool.name), ['lookup'])
+    assert.ok(!tools[0].parameters.properties.view.enum.includes('actions'))
+    assert.equal(rows.length, 2)
+  } finally {
+    await agent.close()
+  }
+})
+
+test('提议过程中退出，恢复同一提交不重复提议', async t => {
+  const dir = temp(t)
+  const { env } = await mockModel(t, dir, () => ({ name: 'propose', args: { kind: 'send', project: 'demo', text: '进度？' } }))
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { openAgent } from './src/agent.js'
+    const agent = await openAgent(process.env.NERUKO_HOME, { registry: { list: () => [] } }, undefined,
+      { list: () => [], propose: async () => process.exit(0) })
+    const { submissionId } = await agent.submit({ text: '问一下进度', requestId: 'recover' })
+    console.log(JSON.stringify(submissionId))
+    await agent.wait(submissionId)
+    process.exit(1)
+  `], { env, timeout: 10000 })
+  const original = process.env
+  process.env = env
+  t.after(() => { process.env = original })
+  let repeats = 0
+  const agent = await openAgent(dir, { registry: { list: () => [] } }, undefined,
+    { list: () => [], propose: async () => { repeats++ } })
+  try {
+    assert.equal((await agent.wait(JSON.parse(stdout))).text, '好呀')
+    assert.equal(repeats, 0)
   } finally {
     await agent.close()
   }

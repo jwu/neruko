@@ -22,18 +22,37 @@ export async function terminalSession(observe) {
   }
   const conversation = subscription({ entries: [], before: null, offline: true, epoch })
   const inbox = subscription([])
+  const actions = subscription([])
+  async function followActions(client) {
+    if (!client.watchActions) return
+    try {
+      const next = await client.watchActions()
+      if (client !== current || stopped) return next.stop()
+      actions.publish(next.value)
+      next.start(rows => {
+        if (client === current && !stopped) actions.publish(rows)
+      })
+    } catch {
+      // Older Hosts do not implement this subscription. Never keep a stale offer.
+      if (client === current && !stopped) actions.publish([])
+    }
+  }
   const watch = observe(state => {
     if (stopped) return
     ready.resolve()
     if (state.status === 'disconnected') {
       if (!current) return
       current = null
+      actions.publish([])
       conversation.publish({ ...conversation.value, offline: true })
       return
     }
     if (state.client !== current || state.conversation !== lastView) {
-      if (state.client !== current) epoch++
-      current = state.client
+      if (state.client !== current) {
+        epoch++
+        current = state.client
+        followActions(current)
+      }
       lastView = state.conversation
       conversation.publish({ ...lastView, offline: false, epoch })
     }
@@ -45,6 +64,11 @@ export async function terminalSession(observe) {
     get current() { return current },
     watchConversation: () => conversation,
     watchInbox: () => inbox,
+    watchActions: () => actions,
+    async decideAction(id, approve) {
+      if (!current) throw Error('连接已断开，请等待重连后再确认')
+      return current.decideAction(id, approve)
+    },
     async history(params) {
       if (!current) throw Error('连接已断开')
       return current.history(params)

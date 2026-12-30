@@ -17,7 +17,7 @@
 | [src/client.js](../src/client.js)、[src/local.js](../src/local.js) | 前者管理请求和订阅，后者通过本机 Unix 域套接字传输逐行 JSON |
 | [src/reconnect.js](../src/reconnect.js) | 协调重连、取消等待和两份订阅快照的交付 |
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
-| [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和只读工具，后者提交对话、等待回答并筛选可见记录 |
+| [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和工具，后者提交对话、等待回答并筛选可见记录 |
 | [src/core/](../src/core/) | 项目路由、收件箱、SQLite 事务、事件分流和定时规则 |
 | [extensions/](../extensions/) | 用户按需加载的 Pi 扩展，通过本机连接接收消息和回报结果 |
 | [src/adapters/](../src/adapters/) | 执行 Herdr 命令、读取事件流和接收 HTTP 请求 |
@@ -72,6 +72,7 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 | `wait(submissionId)` | 按提交编号等待回答，成功时返回 `{ text }`。断开连接只取消该客户端的等待 |
 | `watchConversation()` | 先返回当前可见的历史窗口、运行进度和排队状态，再持续更新。中途接入也能看到当前回答 |
 | `history({ before, limit })` | 按[历史分页](conversation.md#历史分页)读取更早的可见消息，返回 `{ entries, before }`。读取不改变订阅窗口 |
+| `watchActions()`、`decideAction(id, approve)` | 独立订阅[操作确认](authorization.md#单次操作确认)，返回全部未结请求和最近 20 条已结请求。提交决定只接受编号和布尔值，结果未知时不重试 |
 | `watchInbox()` | 返回[完整待决列表](events.md#收件箱与提醒)及后续变化 |
 | 订阅句柄的 `stop()`、客户端的 `abortConversation()` | 前者只解除当前订阅。后者中止共享会话，多端接入时须单独授权。CLI 的 `stop` 调用 `shutdown`，请求停止整个 Host |
 | `brief`、`status` | Host 构造[对话快照](conversation.md#共享会话)。有提交时返回 `submissionId`，空简报返回 `{ empty: true }` |
@@ -85,7 +86,7 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 
 [本机传输](../src/local.js)要求套接字目录归当前用户所有，组和其他用户都没有访问权限。默认路径为数据目录下的 `.host/rpc`。路径过长时改用 `/tmp` 下按用户编号和数据目录区分的私有目录。能连接的本机进程都受信任，共享全部操作权限。当前没有远程监听或按客户端划分的权限。
 
-接入其他信任范围时，服务入口须从可信上下文取得调用者身份和权限，拒绝客户端自报权限。模型仍只有只读 `lookup`。[可信本地投递与 Webhook](events.md) 各自保留原有权限，事件令牌不能用于登录界面。远程操作默认拒绝，授权不足时返回 `forbidden`，不触发外部动作。
+接入其他信任范围时，服务入口须从可信上下文取得调用者身份和权限，拒绝客户端自报权限。模型只有只读 `lookup` 和提议工具 `propose`，无法调用决定接口。[可信本地投递与 Webhook](events.md) 各自保留原有权限，事件令牌不能用于登录界面。远程操作默认拒绝，授权不足时返回 `forbidden`，不触发外部动作。
 
 多端共享以同一用户、同一数据目录为界。根会话可能包含早先的回报和 `lookup` 结果。只有获准读取共享历史和全部查询视图的调用者，才能使用该会话的问答、简报、状态和历史接口。仅获准回复待决项的客户端不能借问答读取其他项目。
 

@@ -342,5 +342,5 @@ test('SDK 不加载 Node 或运行时，终端只依赖终端库', () => {
   assert.doesNotMatch(source('reconnect'), /\bimport\b/)
   assert.doesNotMatch(source('timeline'), /\bimport\b/)
   assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/(?:timeline|terminal-(?:screen|input))\.js)\1)/)
-  assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!(?:string-width|\.\/terminal-(?:avatar|highlight|scroll)\.js)\1)/)
+  assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!(?:string-width|\.\/terminal-(?:avatar|highlight|scroll|input|decision)\.js)\1)/)
 })

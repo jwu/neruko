@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inbox } from '../core/inbox.js'
+import { openActions } from './actions.js'
 import { operations } from './operations.js'
 
 function invalid(message) {
@@ -10,10 +11,11 @@ function invalid(message) {
 export function runtime(dir, { preview, link } = {}) {
   const box = inbox(dir)
   const execute = operations(dir, box, { preview, link })
+  const actions = preview ? undefined : openActions(dir, execute)
   const discover = preview ? undefined : address => execute('discover', address ? { address } : {})
   let opening
   function agent() {
-    opening ??= import('../agent.js').then(m => m.openAgent(dir, box, discover)).catch(() => {
+    opening ??= import('../agent.js').then(m => m.openAgent(dir, box, discover, actions?.model)).catch(() => {
       opening = undefined
       throw Object.assign(Error('无法打开对话，请检查模型配置和数据目录'), { code: 'agent_unavailable' })
     })
@@ -45,6 +47,9 @@ export function runtime(dir, { preview, link } = {}) {
     if (method === 'tick') started = true
     if (!started) start(false)
     switch (method) {
+      case 'decideAction':
+        if (!actions) throw Object.assign(Error('预览不能执行确认操作'), { code: 'forbidden' })
+        return actions.decide(params)
       case 'submit': {
         const { text, requestId } = params
         if (typeof text !== 'string' || !text.trim() || typeof requestId !== 'string' ||
@@ -88,6 +93,11 @@ export function runtime(dir, { preview, link } = {}) {
     },
     async watch(method, publish, fail) {
       if (!started) start(false)
+      if (method === 'watchActions') {
+        if (actions) return actions.watch(publish)
+        publish([])
+        return () => {}
+      }
       if (method === 'watchConversation') return (await agent()).watch(publish, fail)
       const rows = box.pending()
       // Deliver changes to existing peers before recording a new baseline.
@@ -98,7 +108,7 @@ export function runtime(dir, { preview, link } = {}) {
     },
     async close() {
       clearInterval(timer)
-      try { await (await opening)?.close() } finally { box.close() }
+      try { await (await opening)?.close() } finally { actions?.close(); box.close() }
     },
   }
 }

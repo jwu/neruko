@@ -10,6 +10,8 @@ try {
   const registry = projects(db, hc)
   let result
   switch (method) {
+    case 'prepare': result = registry.review(workerData.snapshot); break
+    case 'confirm': result = registry.review(workerData.snapshot, null, true); break
     case 'discover': result = registry.discover(address); break
     case 'adopt': result = registry.adopt(project, address); break
     case 'start': result = registry.lead(project); break
@@ -18,5 +20,5 @@ try {
   }
   parentPort.postMessage({ result })
 } catch (error) {
-  parentPort.postMessage(error instanceof ProjectError ? { problem: error.message } : {})
+  parentPort.postMessage(error instanceof ProjectError ? { problem: error.message, code: error.code } : {})
 } finally { db.close() }

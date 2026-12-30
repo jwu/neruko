@@ -31,7 +31,7 @@ export function projects(db, run) {
     if (!project) throw new ProjectError('项目未登记')
     return project
   }
-  function discover(address) {
+  function discover(address, verifySession = false) {
     const live = run('ls', '--json').terminals.filter(t =>
       t?.agent === 'pi' && t.state === 'live' && validAddress(t.address))
     function summary(t, cwd) {
@@ -46,7 +46,13 @@ export function projects(db, run) {
     if (detail?.address !== address) throw new ProjectError('Herdr 会话地址不符')
     if ((detail.agent && detail.agent !== 'pi') || (detail.state && detail.state !== 'live'))
       throw new ProjectError('Herdr 会话状态已改变')
-    return [summary(target, detail.foreground?.cwd)]
+    const result = summary(target, detail.foreground?.cwd)
+    if (verifySession) {
+      if (!Number.isSafeInteger(detail.created_ms) || detail.created_ms <= 0)
+        throw new ProjectError('无法核对 Herdr 会话创建时间')
+      result.createdMs = detail.created_ms
+    }
+    return [result]
   }
   function validate(name, machine, cwd) {
     if (![name, machine].every(validProjectName) || !cwd || !isAbsolute(cwd))
@@ -63,6 +69,10 @@ export function projects(db, run) {
     if (!validAddress(address)) throw new ProjectError('Herdr 会话地址无效')
     const [target] = discover(address)
     if (!target) throw new ProjectError('未找到在线 Pi 会话')
+    return bind(name, target, previous)
+  }
+  function bind(name, target, previous) {
+    const { address } = target
     validate(name, target.machine, target.cwd)
     const saved = previous
       ? db.prepare(`UPDATE projects SET machine=?,cwd=?,address=?
@@ -72,6 +82,32 @@ export function projects(db, run) {
         .get(name, target.machine, target.cwd, address)
     if (!saved) throw new ProjectError('项目绑定已改变，请重新核对')
     return saved
+  }
+  function review(snapshot, peer, confirm = false) {
+    const { kind, project, address, previous } = snapshot
+    const target = peer ?? discover(address, true)[0]
+    if (!target) throw new ProjectError('未找到在线 Pi 会话')
+    const { machine, cwd, createdMs } = target
+    validate(project, machine, cwd)
+    const current = find(project)
+    if (current?.name !== previous?.name || current?.address !== previous?.address ||
+        current?.machine !== previous?.machine || current?.cwd !== previous?.cwd)
+      throw new ProjectError('项目绑定已改变，请重新核对')
+    if (kind === 'send' && previous?.address !== address)
+      throw new ProjectError('请先绑定在线 Lead')
+    if ((kind === 'send' || peer) && previous && (previous.machine !== machine || previous.cwd !== cwd))
+      throw new ProjectError('会话位置与登记不符，请重新核对')
+    if (kind === 'adopt' && db.prepare('SELECT 1 FROM projects WHERE address=? AND name<>?').get(address, project))
+      throw new ProjectError('该地址已绑定其他项目')
+    if (!confirm) return { ...snapshot, machine, cwd, ...(peer ? {} : { createdMs }) }
+    if (machine !== snapshot.machine || cwd !== snapshot.cwd || createdMs !== snapshot.createdMs)
+      throw new ProjectError('会话或位置已改变，请重新核对')
+    if (kind === 'adopt') return bind(project, target, previous)
+    if (peer) return peer
+    try { run('send', '--json', '--', address, snapshot.text) } catch {
+      throw Object.assign(new ProjectError('Herdr 投递结果未知，请先核对再发送'), { code: 'outcome_unknown' })
+    }
+    return { address, sent: true }
   }
   function lead(name, message) {
     const p = get(name)
@@ -110,5 +146,5 @@ export function projects(db, run) {
       throw new ProjectError('neruko-dev 已指向其他位置，请先核对 projects')
     return existing
   }
-  return { list, get, discover, register, adopt, lead, self }
+  return { list, get, discover, register, adopt, review, lead, self }
 }

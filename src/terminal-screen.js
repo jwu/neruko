@@ -1,4 +1,7 @@
 import width from 'string-width'
+import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
+import { highlightAnswer } from './terminal-highlight.js'
+import { transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const clean = text => text.replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
@@ -28,8 +31,34 @@ function wrap(text, columns) {
 
 const corners = { rounded: '╭╮╰╯', square: '┌┐└┘' }
 
+// Apply spans after wrapping, so neither escape sequences nor the name
+// consume source offsets. Each physical row resets its own foreground.
+function colorRows(rows, source, prefix, paint) {
+  const spans = highlightAnswer(source)
+  if (!spans.length) return
+  let offset = -prefix.length, index = 0
+  for (let i = 0; i < rows.length && index < spans.length; i++) {
+    const row = rows[i]
+    const end = offset + row.length
+    let colored = '', cursor = 0
+    while (index < spans.length && spans[index].start < end) {
+      const span = spans[index]
+      const left = Math.max(0, span.start - offset)
+      const right = Math.min(end, span.end) - offset
+      if (right > left) {
+        colored += row.slice(cursor, left) + paint(span.role, row.slice(left, right))
+        cursor = right
+      }
+      if (span.end > end) break
+      index++
+    }
+    rows[i] = colored + row.slice(cursor)
+    offset = end + Number(source[end] === '\n')
+  }
+}
+
 // Measure the plain text before applying any theme colors.
-export function message(role, text, columns, paint, bubbles) {
+export function message(role, text, columns, paint, bubbles, highlight = false) {
   const user = role === 'user'
   const side = user ? 'user' : 'neruko'
   const style = columns >= 14 ? bubbles[side] : 'plain'
@@ -45,11 +74,14 @@ export function message(role, text, columns, paint, bubbles) {
   const limit = columns - (columns >= 40 ? Math.floor(columns / 5) : 0)
   const above = !user && bubbles.namePosition === 'above'
   const inline = !user && !title && !above
-  const rows = wrap((inline ? label + ' ' : '') + text.trimEnd(), Math.max(2, limit - frame))
+  const prefix = inline ? label + ' ' : ''
+  const bodyText = clean(text.trimEnd())
+  const rows = wrap(prefix + bodyText, Math.max(2, limit - frame))
   const heading = above ? wrap(bubbles.heading ?? 'Neruko', limit).map(row => paint(side, row)) : []
   // Leave at least one horizontal stroke between the title and the corner.
   const size = rows.reduce((n, row) => Math.max(n, width(row)), Math.max(0, title.length - 1))
   const pad = alignRight ? ' '.repeat(Math.max(0, columns - size - frame)) : ''
+  if (!user && highlight) colorRows(rows, bodyText, prefix, paint)
   if (inline && rows[0].startsWith(label)) {
     rows[0] = paint(side, label) + rows[0].slice(label.length)
   }
@@ -115,17 +147,132 @@ function draft(rl, columns, height, paint) {
   return { lines, cursor, row: active - start }
 }
 
-export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {}) {
+// The Host only reports whether a run is active and whether text is available.
+// Keep animation frames local to the terminal and out of conversation history.
+export function activityIndicator(rl, redraw, showReply = false) {
+  const animate = rl.terminal && process.env.TERM !== 'dumb'
+  let timer, blink, frame = 0, answering = false, standalone = true
+  function stop() {
+    clearInterval(timer)
+    clearTimeout(blink)
+    timer = blink = undefined
+    frame = 0
+  }
+  rl.once('close', stop)
+  return (view, columns, perched = false) => {
+    if (!view.running || (view.partial && !showReply) || view.failed || rl.closed) {
+      if (timer) stop()
+      return ''
+    }
+    answering = Boolean(view.partial)
+    standalone = !perched
+    if ((!standalone || answering) && blink) {
+      clearTimeout(blink)
+      blink = undefined
+    }
+    if (animate && !timer) {
+      timer = setInterval(() => {
+        frame++
+        // Reopen before the next dot, keeping both faces seven cells wide.
+        if (standalone && !answering && frame % 8 === 6) {
+          blink = setTimeout(() => {
+            blink = undefined
+            redraw()
+          }, 160)
+        }
+        redraw()
+      }, 400)
+    }
+    const face = answering ? '(・o・)' : blink ? '(－_－)' : '(・_・)'
+    const action = answering ? '正在回答' : '正在思考'
+    const label = perched ? action : [`${face} ${action}`, action, ''].find(text => width(text) + 3 <= columns)
+    const dots = animate ? frame % 3 + 1 : 3
+    return (label ?? '') + '.'.repeat(Math.min(dots, columns))
+  }
+}
+
+// Duration, expression, and a small trail that drifts away from the face.
+const idleFrames = [
+  [1600, '（-_-）'],
+  [480, '（-_-）', ' Z'],
+  [480, '（-_-）', ' Zz'],
+  [960, '（-_-）', ' Zzz'],
+  [440, '（-_-）', '   Zzz'],
+  [400, '（-_-）', '      zz'],
+  [360, '（-_-）', '          z'],
+  [1200, '（-_-）'],
+  [440, '（o_o）'],
+  [360, '（o_o）', ' .'],
+  [360, '（o_o）', ' ..'],
+  [840, '（o_o）', ' ...'],
+  [160, '（-_-）', ' ...'],
+  [480, '（o_o）', ' ...'],
+  [680, '（-_-）', ' ..'],
+  [600, '（-_-）', ' .'],
+]
+
+export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
+  const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
+  const scroll = transcriptScroll()
+  const activity = activityIndicator(rl, refresh, true)
   let view = conversation.value
   let pending = inbox.value.length
-  let previous = [], history = [], top = null, scheduled, closed = false
+  let previous = [], history = [], scheduled, closed = false, scrollbar = false
   const notices = []
   let cache = new Map(), dirty = true
+  let replyRow = 0, lift, step = 0, submitted = false
 
-  function rebuild() {
-    const columns = output.columns || 80
-    const rows = header(pending).split('\n').filter(line => width(line) <= columns)
+  const picture = portrait()
+  const gaze = followDraft(refresh)
+  const speech = speechMotion(refresh)
+  const characters = theme.avatarDepth && characterPortrait(theme.avatarDepth)
+  let graphics = false
+  function enableGraphics() {
+    graphics = true
+    refresh()
+  }
+  let animationTimer, frameIndex = 0, animation
+  function animate(sequence) {
+    if (sequence !== animation) {
+      animation = sequence
+      clearTimeout(animationTimer)
+      animationTimer = undefined
+      frameIndex = 0
+    }
+    if (sequence && !animationTimer) {
+      animationTimer = setTimeout(() => {
+        animationTimer = undefined
+        frameIndex = (frameIndex + 1) % sequence.length
+        refresh()
+      }, sequence[frameIndex][0])
+    }
+    return sequence && sequence[frameIndex]
+  }
+
+  function land() {
+    clearInterval(lift)
+    lift = undefined
+  }
+
+  function submit(line) {
+    const text = line.trim()
+    if (view.running || !text || (text.startsWith('/') && !/^\/(ask|brief|status)(?:\s|$)/.test(text))) return
+    land()
+    submitted = true
+    step = 0
+    if (characters && output.columns >= 36 && output.rows >= 10) return refresh()
+    lift = setInterval(() => {
+      if (++step === 4) land()
+      refresh()
+    }, 50)
+    refresh()
+  }
+
+  function rebuild(columns) {
+    const marks = []
+    // The header must not disappear when the scrollbar takes the last column.
+    const rows = header(pending).split('\n').filter(line => width(line) <= (output.columns || 80))
     // Reflow committed entries only when they enter the window or its width changes.
     const visible = new Map()
     function append(lines) {
@@ -140,34 +287,112 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
     for (const entry of view.entries) {
       appendNotices(last)
       last = entry.id
-      const lines = cache.get(entry.id) ?? message(entry.role, entry.text, columns, paint, bubbles)
+      marks.push({ row: rows.length, id: entry.id, user: entry.role === 'user' })
+      const lines = cache.get(entry.id) ?? message(entry.role, entry.text, columns, paint, bubbles, highlight)
       visible.set(entry.id, lines)
       append(lines)
       if (entry.role !== 'user') rows.push('')
     }
     cache = visible
-    if (view.running) append(message('assistant', view.partial || '回答中…', columns, paint, bubbles))
+    replyRow = rows.length
+    if (view.running && view.partial) append(message('assistant', view.partial, columns, paint, bubbles, highlight))
     if (view.failed) append(wrap('本次回答失败。', columns).map(row => paint('error', row)))
     // A long live preview must not push a command result out of sight.
     appendNotices(last)
+    scroll.reflow(marks)
     history = rows
     dirty = false
+  }
+
+  function viewport(columns, height) {
+    const input = draft(rl, columns, height, paint)
+    const available = Math.max(0, height - input.lines.length - 1)
+    const perched = characters && columns >= 36 && available >= 8
+    const status = activity(view, columns, perched)
+    const active = Boolean(status || submitted)
+    if (!perched || !rl.line) gaze.stop()
+    if (perched) {
+      const sequence = active ? (view.partial ? speaking : thinking) : !rl.line && glance
+      const pose = animate(sequence)?.[1]
+      const eyes = rl.line ? gaze.look(input.cursor, graphics) : pose
+      const avatar = speech.shape ? `${typeof eyes === 'string' ? eyes : 'upLeft:up'}:${speech.shape}` : eyes
+      // The fourth row shares the divider. Reserve only three rows above it.
+      return { input, room: available - 3, gap: 0, avatar, caption: status }
+    }
+    const idle = animate(!active && !rl.line && available >= 2 && columns >= 7 && idleFrames)
+    const [, expression, trail = ''] = idle || idleFrames[0]
+    const resting = rl.line ? '（o_o）' : expression
+    const face = status || (submitted ? '(・_・)' : resting)
+    // Make space below the waiting face even when history fills the screen.
+    const visible = available >= 2 && width(face) <= columns
+    const gap = visible && active && !view.partial && available >= 5 ? 2 : 0
+    const room = available - Number(visible) - gap
+    const suffix = width(face) + trail.length <= columns ? trail : ''
+    return { input, active, face: visible ? face : '', suffix, room, gap }
   }
 
   function draw() {
     scheduled = undefined
     if (closed || rl.closed) return
-    if (dirty) rebuild()
     const columns = output.columns || 80, height = output.rows || 24
-    const input = draft(rl, columns, height, paint)
-    const room = Math.max(0, height - input.lines.length - 1)
-    const bottom = Math.max(0, history.length - room)
-    const start = Math.min(top ?? bottom, bottom)
+    const { input, active, face, suffix, room, gap, avatar, caption } = viewport(columns, height)
+    if (dirty) rebuild(columns - Number(scrollbar && columns > 1))
+    const overflow = columns >= 16 && room > 1 && history.length > room
+    if (scrollbar !== overflow) {
+      scrollbar = overflow
+      cache.clear()
+      rebuild(columns - Number(scrollbar))
+    }
+    const { start, thumb, size, following } = scroll.layout(history.length, room)
     const lines = history.slice(start, start + room)
-    while (lines.length < room) lines.push('')
-    const status = [top !== null && 'PgDn 最新', view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean).join(' · ')
-    const rule = width(status) + 2 <= columns && status ? ` ${status} ` : ''
-    if (height > 1) lines.push(paint('info', '─'.repeat(columns - width(rule))) + paint('warning', rule))
+    const bottomRow = room + gap
+    while (lines.length < bottomRow) lines.push('')
+    if (face) {
+      // Move through unused rows only. A long reply keeps the label at the top.
+      const target = Math.max(0, Math.min(replyRow - start, room))
+      const row = lift ? bottomRow - Math.round((bottomRow - target) * step / 4) : active ? target : bottomRow
+      const trail = suffix ? paint('info', suffix) : ''
+      lines.splice(row, 0, paint(active ? 'info' : 'neruko', face) + trail)
+    }
+    if (scrollbar) {
+      for (let i = thumb; i < thumb + size; i++) {
+        if (width(lines[i]) < columns) lines[i] += `\x1b[${columns}G` + paint('info', '┃')
+      }
+    }
+    const items = [!following && 'Ctrl+End ↓', view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean)
+    const status = items.join(' · ')
+    let rule = width(status) + 2 <= columns && status ? ` ${status} ` : ''
+    let left = '', image = ''
+    if (avatar !== undefined) {
+      if (graphics) {
+        image = picture.place(avatar, lines.length + 1, !previous.length)
+        lines.push('', '', '')
+      } else {
+        const [hair, lids, eyes, paws] = characters(avatar)
+        lines.push('   ' + hair, '   ' + lids, '   ' + eyes)
+        left = paint('info', '───') + paws
+      }
+      // Keep the label beside the eyes, or beside the shorter hair row if narrow.
+      const edge = graphics ? 19 : width(left)
+      const labelRow = lines.length - (columns >= edge + 13 ? 1 : 3)
+      if (caption) {
+        const indent = graphics ? edge + 2 : 2
+        lines[labelRow] += ' '.repeat(indent) + paint('info', caption)
+      }
+      // Move counters that cannot fit on the divider up alongside the portrait.
+      if (columns - width(rule) < edge) {
+        const slots = [lines.length - 3, lines.length - 2, lines.length - 1].filter(i => !caption || i !== labelRow)
+        while (columns - width(rule) < edge && slots.length && items.length > 1) {
+          const item = items.pop()
+          const row = slots.pop()
+          const room = columns - Math.max(graphics ? edge : 0, width(lines[row]))
+          if (width(item) <= room) lines[row] += ' '.repeat(columns - width(lines[row]) - width(item)) + paint('warning', item)
+          rule = ` ${items.join(' · ')} `
+        }
+        if (columns - width(rule) < edge) rule = following ? '' : ' ↓ '
+      }
+    } else image = picture.remove()
+    if (height > 1) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
     let frame = ''
@@ -175,7 +400,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
       if (line !== previous[i]) frame += `\x1b[${i + 1};1H\x1b[2K${line}`
     }
     previous = lines
-    output.write(`${frame}\x1b[${cursorRow};${input.cursor + 1}H`)
+    const update = frame + image + `\x1b[${cursorRow};${input.cursor + 1}H`
+    output.write(image ? `\x1b[?2026h${update}\x1b[?2026l` : update)
   }
 
   function refresh() {
@@ -190,6 +416,14 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
     cache.clear()
     invalidate()
   }
+  function navigate(event) {
+    if (closed || (!mouse && event.x !== undefined)) return
+    const columns = output.columns || 80
+    const { room } = viewport(columns, output.rows || 24)
+    if (event.type === 'press' && !scrollbar) return
+    scroll.move(event, history.length, room, columns)
+    refresh()
+  }
   function keypress(_, key) {
     // CSI u (Kitty keyboard protocol) and Alt+Enter on legacy terminals.
     if (key?.sequence === '\x1b[13;2u' || key?.sequence === '\x1b\r') {
@@ -197,30 +431,51 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
       refresh()
       return
     }
-    if (key?.name === 'pageup' || key?.name === 'pagedown') {
-      const room = output.rows - draft(rl, output.columns, output.rows, paint).lines.length - 1
-      const page = Math.max(1, room - 1)
-      const bottom = Math.max(0, history.length - Math.max(0, room))
-      if (key.name === 'pageup') top = Math.max(0, (top ?? bottom) - page)
-      else if (top !== null) top = top + page >= bottom ? null : top + page
-    }
-    if (key?.name === 'return' || key?.name === 'enter') top = null
+    if (key?.name === 'pageup' || key?.name === 'pagedown') navigate({ type: key.name })
+    if (key?.name === 'return' || key?.name === 'enter') scroll.follow()
     refresh()
+  }
+  function terminate(signal) {
+    // Node's default signal handler skips JS exit listeners. Restore the TTY
+    // before re-raising so callers still observe the original termination signal.
+    rl.close()
+    if (!process.listenerCount(signal)) process.kill(process.pid, signal)
   }
   function close() {
     if (closed) return
     closed = true
     clearImmediate(scheduled)
+    animate(false)
+    gaze.stop()
+    speech.stop()
+    land()
+    rl.input.off('graphics', enableGraphics)
+    const remove = picture.remove()
+    if (remove) output.write(remove)
+    rl.off('line', submit)
     rl.input.off('keypress', keypress)
+    rl.input.off('scroll', navigate)
     output.off('resize', resize)
     process.off('exit', close)
+    process.off('SIGINT', terminate)
+    process.off('SIGTERM', terminate)
+    if (mouse) output.write('\x1b[?1006l\x1b[?1002l\x1b[?1000l')
     output.write('\x1b[<u\x1b[?1049l')
   }
   // Push disambiguation only in the alternate screen, then pop it on exit.
   output.write('\x1b[?1049h\x1b[>1u\x1b[2J')
+  if (mouse) output.write('\x1b[?1000h\x1b[?1002h\x1b[?1006h')
   process.once('exit', close)
+  process.once('SIGINT', terminate)
+  process.once('SIGTERM', terminate)
   rl.once('close', close)
+  if (characters) {
+    rl.input.once('graphics', enableGraphics)
+    output.write(graphicsQuery)
+  }
+  rl.on('line', submit)
   rl.input.on('keypress', keypress)
+  rl.input.on('scroll', navigate)
   output.on('resize', resize)
   conversation.start(next => {
     if (closed) return
@@ -230,6 +485,17 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
       for (const notice of notices) {
         if (notice.after === last) notice.after = reply.id
       }
+    }
+    const finished = next.failed || (view.running && !next.running) || (reply?.role === 'assistant' && reply.id !== last)
+    if (next.running || finished || next.queued) submitted = false
+    if (next.partial || finished || (next.queued && !next.running)) land()
+    if (characters) {
+      if (next.failed) speech.stop()
+      else if (finished && reply?.role === 'assistant' && reply.id !== last) {
+        if (!view.partial && (view.running || submitted)) speech.update('', reply.text)
+        speech.finish()
+      } else if (!next.running || !next.partial) speech.stop()
+      else if (next.partial !== view.partial) speech.update(view.partial ?? '', next.partial)
     }
     view = next
     invalidate()
@@ -242,7 +508,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, bubbles = {})
   draw()
   return text => {
     if (closed) return
-    top = null
+    scroll.follow()
+    submitted = false
+    land()
     notices.push({ text, after: view.entries.at(-1)?.id })
     if (notices.length > 20) notices.shift()
     invalidate()

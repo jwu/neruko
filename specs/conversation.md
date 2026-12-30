@@ -6,6 +6,8 @@
 
 [运行时](../src/host/runtime.js)按需打开对话。前台 `host` 启动或临时 Host 转为常驻时，若已有 `chat.sqlite`，还会主动打开对话。[agent.js](../src/agent.js) 每次打开时读取模型配置和[人格](../NERUKO.md)，配置同一根会话并调用 `harness.resume`。重开后模型请求仍应包含先前对话。客户端重新连接已打开的会话不会重载配置。
 
+运行时的模型指令来自 `NERUKO.md`。研发入口 `AGENTS.md`、`specs/writing/` 和研发角色指令不拼入模型请求。调整研发规范时保留现有人格，调整终端提示时由客户端负责显示。
+
 模型只通过 `lookup` 查询登记、订阅、提醒、待决和近期回报。外来文本中的命令保持为数据。普通聊天、简报和回报不能执行 `/send` 或 `/start`。`brief` 的快照只含全部待决项。没有待决项时返回 `{ empty: true }`，不提交模型请求。`status` 还包含最近 20 条回报。见[对话回归](../tests/neruko.test.js)。
 
 ## 提交与观察

@@ -1,11 +1,19 @@
 // Foreground roles only. Leave the terminal background and message body alone.
 // Palette adapted from https://github.com/atom/one-dark-syntax/blob/master/styles/colors.less
 export const themes = {
-  system: {},
+  system: {
+    heading: 'magenta', strong: 'blue', inlineCode: 'green', link: 'blue', quote: 'green',
+    keyword: 'magenta', string: 'green', number: 'yellow', function: 'blue', type: 'yellow',
+    operator: 'cyan', added: 'green', removed: 'red', fence: 'cyan', comment: 'cyan',
+  },
   mono: {},
   'one-dark': {
     logo: '#C678DD', neruko: '#C678DD', user: '#61AFEF',
     info: '#56B6C2', warning: '#E5C07B', error: '#E06C75',
+    heading: '#C678DD', strong: '#61AFEF', inlineCode: '#98C379', link: '#61AFEF',
+    quote: '#98C379', fence: '#848B98', keyword: '#C678DD', string: '#98C379',
+    number: '#D19A66', comment: '#848B98', function: '#61AFEF', type: '#E5C07B',
+    operator: '#56B6C2', added: '#98C379', removed: '#E06C75',
   },
 }
 

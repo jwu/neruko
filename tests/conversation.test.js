@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { createModels } from '@earendil-works/pi-ai'
 import { createRegistry, Harness } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { openAgent } from '../src/agent.js'
+import { persona } from '../src/paths.js'
 
 async function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-conversation-'))
@@ -76,6 +77,10 @@ test('流中接入、独立停止、排队、去重和重开已完成的提交',
   const receipt = await agent.submit(input)
   assert.deepEqual(await agent.submit(input), receipt)
   const finish = await first
+  const instructions = readFileSync(persona, 'utf8')
+  const system = mock.requests[0].messages.filter(({ role }) => ['system', 'developer'].includes(role))
+  assert.deepEqual(system.map(({ content }) => content.trim()),
+    [`<instructions>\n${instructions}\n</instructions>`], '模型指令仅包含运行时人格')
   await partial.promise
   const controller = new AbortController()
   const waiting = agent.wait(receipt.submissionId, controller.signal)

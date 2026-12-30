@@ -24,8 +24,9 @@ function subscription(value) {
   }
 }
 
-async function terminal(t, initial = {}, dir = temp(t), { noColor = '', depth = 24, columns = 100 } = {}) {
-  for (const [key, value] of Object.entries({ TERM: 'xterm-256color', NO_COLOR: noColor })) {
+async function terminal(t, initial = {}, dir = temp(t), options = {}) {
+  const { noColor = '', depth = 24, columns = 100, isTTY = true, TERM = 'xterm-256color' } = options
+  for (const [key, value] of Object.entries({ TERM, NO_COLOR: noColor })) {
     const previous = process.env[key]
     process.env[key] = value
     t.after(() => {
@@ -34,7 +35,7 @@ async function terminal(t, initial = {}, dir = temp(t), { noColor = '', depth = 
     })
   }
   const input = Object.assign(new PassThrough(), { isTTY: true })
-  const output = Object.assign(new PassThrough(), { isTTY: true, columns, getColorDepth: () => depth })
+  const output = Object.assign(new PassThrough(), { isTTY, columns, getColorDepth: () => depth })
   let text = ''
   output.on('data', chunk => { text += chunk })
   t.mock.getter(process, 'stdin', () => input)
@@ -50,7 +51,10 @@ async function terminal(t, initial = {}, dir = temp(t), { noColor = '', depth = 
     async wait() { calls.push('wait') },
     async call(method) { calls.push(method) },
   }, 'chat', [], () => terminalTheme(dir))
-  t.after(() => input.end())
+  t.after(async () => {
+    input.end()
+    await done.catch(() => {})
+  })
   await new Promise(resolve => setImmediate(resolve))
   return { conversation, inbox, input, done, calls, output: () => text }
 }
@@ -118,6 +122,56 @@ test('TTY 清除本地输入回显，按记录显示同文两轮，只在回答�
   assert.ok(!output.includes(`${question}\n\n`))
   assert.equal(output.split('Neruko: 测试模型。\n\n').length - 1, 2)
 })
+
+test('逐行 TTY 思考提示每 400ms 换帧，保留排队状态和草稿', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const waiting = { entries: [], running: true, partial: '', queued: 2 }
+  const term = await terminal(t, waiting)
+  assert.ok(term.output().includes('Neruko: (・_・) 正在思考.  排队 2  > '))
+  term.input.write('前后\x1b[D')
+  for (const dots of ['..', '...', '.']) {
+    const before = term.output()
+    t.mock.timers.tick(399)
+    assert.equal(term.output(), before)
+    t.mock.timers.tick(1)
+    assert.ok(term.output().slice(before.length).includes(`Neruko: (・_・) 正在思考${dots}  排队 2  > 前后`))
+  }
+  for (const [view, expected] of [
+    [{ ...waiting, partial: '开头' }, 'Neruko: 开头'],
+    [{ entries: [{ id: 1, role: 'assistant', text: '完成' }] }, 'Neruko: 完成'],
+    [{ entries: [], failed: true }, '本次回答失败。'],
+  ]) {
+    const start = term.output().length
+    term.conversation.push(view)
+    const update = term.output().slice(start)
+    assert.ok(update.includes(expected))
+    assert.doesNotMatch(update, /正在思考/)
+    const before = term.output()
+    t.mock.timers.tick(1200)
+    assert.equal(term.output(), before)
+    term.conversation.push(waiting)
+    assert.ok(term.output().slice(before.length).includes('Neruko: (・_・) 正在思考.  排队 2  > 前后'))
+  }
+  term.input.write('中\r/quit\r')
+  await term.done
+  assert.deepEqual(term.calls, ['前中后'])
+  const closed = term.output()
+  t.mock.timers.tick(1200)
+  assert.equal(term.output(), closed)
+})
+
+for (const [name, options] of [['输出重定向', { isTTY: false }], ['TERM=dumb', { TERM: 'dumb' }]]) {
+  test(`逐行 ${name} 时静态显示思考提示，不重复写入`, async t => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    const term = await terminal(t, { running: true }, temp(t), options)
+    const before = term.output()
+    assert.ok(before.includes('Neruko: (・_・) 正在思考...  > '))
+    t.mock.timers.tick(1200)
+    assert.equal(term.output(), before)
+    term.input.write('/quit\n')
+    await term.done
+  })
+}
 
 test('TTY 失败只提示一次，隐藏内部错误，显式中止才调用共享中止操作', async t => {
   const term = await terminal(t)
@@ -254,6 +308,31 @@ test('独立标题只高亮标题行，拒绝控制字符并保留其余气泡�
 const purpleLogo = `\x1b[38;2;198;120;221m${logo}\x1b[39m`
 const userPrompt = '\x1b[38;2;97;175;239m>\x1b[39m '
 
+test('回答高亮和鼠标可分别关闭，单色模式不做语法着色', async t => {
+  const dir = temp(t)
+  const term = await terminal(t, {}, dir)
+  const file = join(dir, 'terminal.json')
+  assert.equal(terminalTheme(dir).avatarDepth, 24)
+  writeFileSync(file, '{"avatar":false}')
+  assert.equal(terminalTheme(dir).avatarDepth, 0)
+  assert.equal(terminalTheme(dir).highlight, true)
+  assert.equal(terminalTheme(dir).mouse, true)
+  writeFileSync(file, JSON.stringify({ theme: 'one-dark', mouse: false, colors: { keyword: 'red' } }))
+  assert.equal(terminalTheme(dir).mouse, false)
+  assert.equal(terminalTheme(dir).paint('keyword', 'let'), '\x1b[31mlet\x1b[39m')
+  process.env.NO_COLOR = '1'
+  assert.equal(terminalTheme(dir).avatarDepth, 0)
+  assert.equal(terminalTheme(dir).highlight, false)
+  process.env.NO_COLOR = ''
+  for (const config of [{ theme: 'mono' }, { highlight: false }]) {
+    writeFileSync(file, JSON.stringify(config))
+    assert.equal(terminalTheme(dir).highlight, false)
+    assert.equal(terminalTheme(dir).mouse, true)
+  }
+  term.input.write('/quit\r')
+  await term.done
+})
+
 test('one-dark 按用途设置真彩前景，正文和提示符后的空格沿用终端默认颜色', async t => {
   const dir = temp(t)
   writeFileSync(join(dir, 'terminal.json'), '{"theme":"one-dark"}')
@@ -270,7 +349,7 @@ test('one-dark 按用途设置真彩前景，正文和提示符后的空格沿�
   assert.doesNotMatch(text, /回答\n\n\n/)
   assert.ok(text.includes(`\x1b[38;2;198;120;221mNeruko:\x1b[39m 正在写  \x1b[38;2;229;192;123m排队 2\x1b[39m  ${userPrompt}`))
   assert.ok(text.includes('\x1b[38;2;224;108;117m本次回答失败。\x1b[39m'))
-  assert.ok(text.includes('\x1b[38;2;86;182;194m回答中…\x1b[39m'))
+  assert.ok(text.includes(`\x1b[38;2;198;120;221mNeruko:\x1b[39m \x1b[38;2;86;182;194m(・_・) 正在思考.\x1b[39m  ${userPrompt}`))
   assert.ok(text.includes('\x1b[38;2;229;192;123m新增 1 件待决，输入 /brief 查看。\x1b[39m'))
   assert.doesNotMatch(text, /\x1b\[(?!38;2;\d+;\d+;\d+m|39m)[\d;]*m/)
 })

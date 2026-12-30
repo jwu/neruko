@@ -1,0 +1,108 @@
+import { Transform } from 'node:stream'
+
+const graphicsPrefix = '\x1b_Gi=52418;'
+const controls = /\x1b\[(<[\d;]*(?:[Mm]|(?=[\x00-\x1f]))|\d+;\d+[A-Z~])/
+const graphicsReply = /([^\x00-\x1f]*)(\x1b\\|\x1b?$|(?=[\x00-\x1f]))/
+const reports = new RegExp(`${controls.source}|${graphicsPrefix}${graphicsReply.source}`, 'g')
+
+const navigation = new Map([
+  ['1;5H', 'top'], ['1;5~', 'top'], ['7;5~', 'top'],
+  ['1;5F', 'bottom'], ['4;5~', 'bottom'], ['8;5~', 'bottom'],
+  ['1;6A', 'previous'], ['1;6B', 'next'],
+])
+
+function wheelSteps() {
+  const localMac = process.platform === 'darwin' &&
+    !process.env.SSH_CONNECTION && !process.env.SSH_CLIENT && !process.env.SSH_TTY
+  let last, direction
+  return button => {
+    const sign = button & 1 ? 1 : -1
+    const now = performance.now()
+    const gap = now - last
+    // Local macOS and tight bursts already deliver individual lines.
+    const fast = !localMac && sign === direction && gap >= 5 && gap < 100
+    const lines = fast ? Math.min(6, Math.round(100 / gap)) : 1
+    last = now
+    direction = sign
+    return sign * lines * (button & 8 ? 5 : 1)
+  }
+}
+
+function mouseEvent(code, steps) {
+  const match = /^<(\d+);(\d+);(\d+)[Mm]$/.exec(code)
+  if (!match) return
+  const [button, x, y] = match.slice(1).map(Number)
+  const base = button & ~28 // Ignore Shift, Alt and Ctrl when identifying the button.
+  if (base === 64 || base === 65) return { type: 'wheel', lines: steps(button), x, y }
+  if (base === 0 || base === 32) {
+    const type = code.endsWith('m') ? 'release' : base === 32 ? 'drag' : 'press'
+    return { type, x, y }
+  }
+}
+
+export function screenInput(source) {
+  const steps = wheelSteps()
+  let pending = '', timer
+  function send(text) {
+    if (text) input.push(Buffer.from(text, 'latin1'))
+  }
+  function isReport() {
+    return pending.startsWith('\x1b[<') || pending.startsWith(graphicsPrefix)
+  }
+  function flush() {
+    clearTimeout(timer)
+    if (!isReport()) send(pending)
+    pending = ''
+  }
+  const input = new Transform({
+    transform(chunk, encoding, done) {
+      // Match ASCII controls without decoding split UTF-8 characters.
+      clearTimeout(timer)
+      const text = pending + chunk.toString('latin1')
+      pending = ''
+      let start = 0
+      // A control byte can interrupt an incomplete report. Keep the byte.
+      for (const match of text.matchAll(reports)) {
+        const [report, code, reply, terminator] = match
+        const type = navigation.get(code)
+        if (code && !type && !code.startsWith('<')) continue
+        send(text.slice(start, match.index))
+        start = match.index + report.length
+        if (reply !== undefined) {
+          if (terminator === '\x1b\\') {
+            if (reply === 'OK') input.emit('graphics')
+          } else if (start === text.length) {
+            // Keep only enough of a split reply to distinguish OK from errors.
+            pending = graphicsPrefix + ('OK'.startsWith(reply) ? reply : '!') + terminator
+          }
+          continue
+        }
+        const event = type ? { type } : mouseEvent(code, steps)
+        if (event) input.emit('scroll', event)
+      }
+      if (!pending) {
+        const tail = text.slice(start)
+        const escape = tail.lastIndexOf('\x1b')
+        if (escape >= 0 && graphicsPrefix.startsWith(tail.slice(escape))) {
+          pending = tail.slice(escape)
+        } else {
+          pending = tail.match(/\x1b\[(?:<[\d;]{0,32}|[1478](?:;[56]?)?)?$/)?.[0] ?? ''
+        }
+        send(tail.slice(0, tail.length - pending.length))
+      }
+      if (pending && !pending.startsWith('\x1b[<')) timer = setTimeout(flush, isReport() ? 250 : 50)
+      done()
+    },
+    flush(done) {
+      flush()
+      done()
+    },
+  })
+  input.setRawMode = value => source.setRawMode?.(value)
+  input.dispose = () => {
+    clearTimeout(timer)
+    source.unpipe(input)
+    input.destroy()
+  }
+  return source.pipe(input)
+}

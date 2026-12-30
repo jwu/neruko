@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isColor, painter, themes } from './terminal-colors.js'
 
-const defaults = { logo: true, theme: 'system', colors: {}, bubbles: { user: 'plain', neruko: 'plain', namePosition: 'inline' } }
-const roles = ['logo', 'neruko', 'user', 'info', 'warning', 'error']
+const defaults = { avatar: true, logo: true, mouse: true, highlight: true, theme: 'system', colors: {}, bubbles: { user: 'plain', neruko: 'plain', namePosition: 'inline' } }
+const roles = [...Object.keys(themes['one-dark']), 'code']
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function terminalSettings(dir) {
@@ -25,7 +25,10 @@ function terminalSettings(dir) {
     invalid.push(key)
     return fallback
   }
+  const avatar = option('avatar', data.avatar, defaults.avatar, value => typeof value === 'boolean')
   const logo = option('logo', data.logo, defaults.logo, value => typeof value === 'boolean')
+  const mouse = option('mouse', data.mouse, defaults.mouse, value => typeof value === 'boolean')
+  const highlight = option('highlight', data.highlight, defaults.highlight, value => typeof value === 'boolean')
   const theme = option('theme', data.theme, defaults.theme, value => typeof value === 'string' && Object.hasOwn(themes, value))
   const colors = option('colors', data.colors, {}, object)
   const resolved = {}
@@ -51,12 +54,13 @@ function terminalSettings(dir) {
       value => typeof value === 'string' && value.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(value))
   }
   if (invalid.length) console.warn(`terminal.json 中的 ${invalid.join('、')} 无效，已对这些项使用默认值。`)
-  return { logo, theme, colors: resolved, bubbles: layout }
+  return { avatar, logo, theme, mouse, highlight, colors: resolved, bubbles: layout }
 }
 
 export function terminalTheme(dir) {
   const settings = terminalSettings(dir)
   const disabled = settings.theme === 'mono' || process.env.NO_COLOR || process.env.TERM === 'dumb'
-  const paint = painter(settings.colors, disabled ? 1 : process.stdout.getColorDepth?.() ?? 1)
-  return { paint, logo: settings.logo, bubbles: settings.bubbles }
+  const depth = disabled ? 1 : process.stdout.getColorDepth?.() ?? 1
+  const paint = painter({ ...themes[settings.theme], ...settings.colors }, depth)
+  return { paint, avatarDepth: settings.avatar && depth >= 4 ? depth : 0, logo: settings.logo, bubbles: settings.bubbles, mouse: settings.mouse, highlight: settings.highlight && depth >= 4 }
 }

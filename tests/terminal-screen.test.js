@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { runTerminal } from '../src/terminal.js'
+import { painter, themes } from '../src/terminal-colors.js'
+import { message } from '../src/terminal-screen.js'
 
 function subscription(value) {
   const { promise, resolve } = Promise.withResolvers()
@@ -13,7 +15,7 @@ function subscription(value) {
   }
 }
 
-async function terminal(t, entries = [], bubbles) {
+async function terminal(t, entries = [], bubbles, options = {}) {
   const previous = process.env.TERM
   process.env.TERM = 'xterm-256color'
   t.after(() => {
@@ -37,7 +39,7 @@ async function terminal(t, entries = [], bubbles) {
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
     async call(method) { calls.push(method) },
-  }, 'chat', [], bubbles && (() => ({ bubbles })))
+  }, 'chat', [], () => ({ bubbles, ...options }))
   t.after(async () => {
     input.end()
     conversation.disconnect()
@@ -106,7 +108,8 @@ test('全屏圆角用户气泡靠右，方角流式回答靠左，缩放保留�
       pad + '╭──────╮', pad + '│ 问题 │', pad + '│ 续   │', pad + '╰──────╯',
     ])
     const answer = lines.indexOf('┌──────────────┐')
-    assert.ok(answer > user)
+    assert.equal(faceRow(lines), user + 4)
+    assert.ok(answer > user + 4)
     assert.deepEqual(lines.slice(answer, answer + 4), [
       '┌──────────────┐', '│ Neruko: 回答 │', '│ 续           │', '└──────────────┘',
     ])
@@ -171,6 +174,606 @@ test('全屏翻页查看历史再回到最新记录，输入保持不变', async
   assert.equal(older.at(-1), '> 草稿')
   term.input.write('\x1b[6~') // Page Down
   assert.deepEqual(await term.screen(), latest)
+})
+
+test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位置', async t => {
+  const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: 'user', text: `消息 ${id}` }))
+  const term = await terminal(t, entries, { userAlign: 'left' })
+  assert.ok(term.text().includes('\x1b[?1006h'))
+  assert.ok(term.text().includes('\x1b[80G┃'))
+  term.input.write('前后\x1b[D')
+  const latest = await term.screen()
+  term.input.write('\x1b[<64;7;8M')
+  const older = await term.screen()
+  assert.equal(older[1], latest[0])
+  assert.match(older.at(-2), /Ctrl\+End ↓ $/)
+  term.input.write('\x1b[<72;7;8M')
+  const held = await term.screen()
+  assert.equal(held[5], older[0])
+  const next = [...entries.slice(1), { id: 60, role: 'user', text: '新消息' }]
+  term.conversation.push({ entries: next, running: true, partial: '正在写' })
+  assert.equal((await term.screen())[0], held[0])
+  term.input.write('\x1b[1;6A')
+  const previous = await term.screen()
+  assert.equal(previous[1], held[0])
+  term.input.write('\x1b[1;6B')
+  assert.equal((await term.screen())[0], held[0])
+  term.input.write('\x1b[1;5H')
+  assert.ok((await term.screen()).some(row => row.includes('消息 1')))
+  term.input.write('\x1b[<0;80;1M\x1b[<32;80;21M\x1b[<0;80;21m')
+  assert.ok((await term.screen()).includes('Neruko: 正在写'))
+  term.input.write('\x1b[<64;7;8M\x1b[1;5F')
+  term.conversation.push({ entries: next, running: true, partial: '更新' })
+  const end = await term.screen()
+  assert.ok(end.includes('Neruko: 更新'))
+  assert.doesNotMatch(end.at(-2), /Ctrl\+End/)
+  assert.deepEqual(term.cursor(), [24, 5])
+  term.input.write('中\r/quit\r')
+  await term.done
+  assert.deepEqual(term.calls, ['前中后'])
+  assert.ok(term.text().includes('\x1b[?1006l'))
+})
+
+test('不足一屏时滚轮不锁住后续输出，导航会取消连按退出', async t => {
+  const term = await terminal(t)
+  term.input.write('\x1b[<64;2;2M')
+  await term.screen()
+  term.conversation.push({ entries: [], running: true, partial: '行\n'.repeat(60) + '末尾' })
+  assert.ok((await term.screen()).includes('末尾'))
+  term.input.write('\x03\x1b[1;5H\x03草稿')
+  assert.equal((await term.screen()).at(-1), '> 草稿')
+  assert.equal(term.input.isRaw, true)
+})
+
+test('禁用鼠标时保留翻页键，关闭时不修改鼠标模式', async t => {
+  const entries = Array.from({ length: 48 }, (_, id) => ({ id, role: 'assistant', text: String(id) }))
+  const term = await terminal(t, entries, {}, { mouse: false })
+  const latest = await term.screen()
+  term.input.write('\x1b[<64;3;3M')
+  assert.deepEqual(await term.screen(), latest)
+  term.input.write('\x1b[5~')
+  assert.notDeepEqual(await term.screen(), latest)
+  term.input.write('/quit\r')
+  await term.done
+  assert.doesNotMatch(term.text(), /\x1b\[\?100[026][lh]/)
+})
+
+test('回答高亮保留原文、气泡和换行，只给模型的 Markdown 与代码加前景色', async t => {
+  const paint = painter(themes['one-dark'], 24)
+  const text = '## 结果\n普通正文和 `命令`\n```ts\nconst label = "中文很长的一行内容"\n```\n下一行'
+  const bubbles = { neruko: 'rounded', namePosition: 'border' }
+  for (const columns of [14, 32, 80]) {
+    const plain = message('assistant', text, columns, paint, bubbles)
+    const colored = message('assistant', text, columns, paint, bubbles, true)
+    assert.deepEqual(colored.map(row => row.replace(/\x1b\[38;[\d;]+m([^\x1b]*)\x1b\[39m/g, '$1')),
+      message('assistant', text, columns, (_, value) => value, bubbles))
+    assert.notDeepEqual(colored, plain)
+    assert.deepEqual(message('user', text, columns, paint, bubbles, true), message('user', text, columns, paint, bubbles))
+  }
+  const term = await terminal(t, [], {}, { highlight: true, paint })
+  term.conversation.push({ entries: [], running: true, partial: text.split('中文')[0] })
+  await term.screen()
+  assert.ok(term.text().includes('\x1b[38;2;198;120;221mconst\x1b[39m'))
+  term.conversation.push({ entries: [{ id: 1, role: 'assistant', text }] })
+  const lines = await term.screen()
+  assert.ok(lines.includes('普通正文和 `命令`'))
+  assert.ok(term.text().includes('\x1b[38;2;152;195;121m"中文很长的一行内容"\x1b[39m'))
+  assert.doesNotMatch(term.text(), /\x1b\[48;/)
+})
+
+test('打字时猫先看，Neruko 随后跟上，移动光标和换行时两者分别转向', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  async function eyes(ms = 0) {
+    t.mock.timers.tick(ms)
+    const rows = await term.screen()
+    return rows[rows.findIndex(row => row.startsWith('───')) - 1]
+  }
+  term.input.write('你')
+  assert.match(await eyes(), /▀▀▀▀▀.*▖  ▖/)
+  t.mock.timers.tick(170)
+  term.input.write('好')
+  assert.match(await eyes(89), /▀▀▀▀▀.*▖  ▖/)
+  assert.match(await eyes(1), /▄▄▀▀▀.*▖  ▖/)
+  term.input.write('你们看什么')
+  await eyes()
+  assert.match(await eyes(100), /▀▀▀▄▄.*▖  ▖/)
+  term.input.write('一起看光标呀呀')
+  assert.match(await eyes(), /▀▀▀▄▄.*▗  ▗/)
+  term.input.write('\x01')
+  assert.match(await eyes(), /▀▀▀▄▄.*▖  ▖/)
+  assert.match(await eyes(100), /▄▄▀▀▀.*▖  ▖/)
+  term.input.write('\x05')
+  await eyes()
+  await eyes(100)
+  term.input.write('\x1b[13;2u')
+  await eyes()
+  assert.match(await eyes(100), /▄▄▀▀▀.*▖  ▖/)
+  assert.deepEqual(term.cursor(), [24, 3])
+  term.input.write('\x03')
+  assert.match(await eyes(), /─  ─/)
+  term.input.write('字')
+  await eyes()
+  term.input.write('\x03')
+  await eyes()
+  const before = term.text()
+  await eyes(300)
+  assert.equal(term.text(), before)
+  term.input.write('/quit\r')
+  await term.done
+})
+
+test('持续打字和停笔时交错眨眼，闭眼时移动光标不会丢失跟随目标', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  async function eyes(ms = 0) {
+    t.mock.timers.tick(ms)
+    return (await term.screen()).at(-3)
+  }
+  term.input.write('你')
+  await eyes()
+  await eyes(1000)
+  term.input.write('在看我打字吗？')
+  await eyes()
+  assert.match(await eyes(699), /▀▀▀▄▄.*▖  ▖/)
+  assert.match(await eyes(1), /▀▀▀▄▄.*─  ─/)
+  term.input.write('继续写下去')
+  assert.match(await eyes(179), /▀▀▀▄▄.*─  ─/)
+  assert.match(await eyes(1), /▀▀▀▄▄.*▗  ▗/)
+  assert.match(await eyes(1240), /╰───╯.*▗  ▗/)
+  term.input.write('\x01')
+  assert.match(await eyes(), /╰───╯.*▖  ▖/)
+  assert.match(await eyes(159), /╰───╯.*▖  ▖/)
+  assert.match(await eyes(1), /▄▄▀▀▀.*▖  ▖/)
+  assert.deepEqual(term.cursor(), [24, 3])
+  assert.equal((await term.screen()).at(-1), '> 你在看我打字吗？继续写下去')
+  assert.match(await eyes(2670), /╰───╯/)
+  term.input.write('\x03')
+  await eyes()
+  const cleared = term.text()
+  await eyes(200)
+  assert.equal(term.text(), cleared)
+  term.input.write('/quit\r')
+  await term.done
+  const closed = term.text()
+  await eyes(12000)
+  assert.equal(term.text(), closed)
+})
+
+test('四行趴姿共享分隔线，图形确认前用前景字符，草稿不混入协议回复', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  assert.ok(term.text().includes('\x1b_Ga=q,i=52418'))
+  assert.doesNotMatch(term.text(), /_Ga=T|\x1b\[48;/)
+  const rows = await term.screen()
+  assert.match(rows.at(-2), /^───.*╭╥╮.*─$/)
+  assert.match(rows.at(-5), /▄▆/)
+  term.input.write('\x1b_Gi=52418;OK\x1b\\')
+  await term.screen()
+  assert.ok(term.text().includes('\x1b[20;4H\x1b_Ga=T'))
+  assert.ok(term.text().includes('c=16,r=4,C=1'))
+  const offset = term.text().length
+  t.mock.timers.tick(1050)
+  await term.screen()
+  assert.match(term.text().slice(offset), /_Ga=d,d=I,.*_Ga=T/)
+  term.input.write('中文')
+  assert.equal((await term.screen()).at(-1), '> 中文')
+  assert.deepEqual(term.cursor(), [24, 7])
+  term.input.write('\x1b[13;2u续')
+  await term.screen()
+  assert.ok(term.text().includes('\x1b[19;4H\x1b_Ga=T'))
+  const before = term.text().length
+  term.output.columns = 30
+  term.output.emit('resize')
+  assert.equal((await term.screen()).at(-4), '（o_o）')
+  assert.match(term.text().slice(before), /_Ga=d,d=I,/)
+  term.output.columns = 80
+  term.output.emit('resize')
+  await term.screen()
+  term.input.write('\r')
+  await term.screen()
+  assert.deepEqual(term.calls, ['中文\n续'])
+  const noFace = rows => assert.doesNotMatch(rows.join('\n'), /（-_-）|（o_o）|\(・_・\)|\(－_－\)|\(・o・\)/)
+  noFace(await term.screen())
+  term.conversation.push({ entries: [], running: true })
+  const waiting = await term.screen()
+  noFace(waiting)
+  assert.equal(waiting.at(-3).trim(), '正在思考.')
+  const start = term.text().length
+  t.mock.timers.tick(1150)
+  await term.screen()
+  assert.ok(term.text().slice(start).includes('\x1b[20;4H\x1b_Ga=T'))
+  term.conversation.push({ entries: [], running: true, partial: '这是一段回答' })
+  const reply = await term.screen()
+  noFace(reply)
+  assert.match(reply.at(-3), /正在回答\.+$/)
+  assert.ok(reply.includes('Neruko: 这是一段回答'))
+  const talking = term.text().length
+  t.mock.timers.tick(180)
+  await term.screen()
+  assert.ok(term.text().slice(talking).includes('\x1b[20;4H\x1b_Ga=T'))
+  term.conversation.push({ entries: [], running: false })
+  await term.screen()
+  const last = term.text().length
+  term.input.write('/quit\r')
+  await term.done
+  assert.match(term.text().slice(last), /_Ga=d,d=I,.*\x1b\[\?1049l/)
+})
+
+test('彩色字符版在原位抬眼、眨眼和说话，流式期间仍能跟随下一条草稿', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  const entries = [{ id: 1, role: 'user', text: '看看这里' }]
+  term.input.write('看看这里\r')
+  async function pose(ms = 0) {
+    t.mock.timers.tick(ms)
+    const rows = await term.screen()
+    assert.doesNotMatch(rows.join('\n'), /（-_-）|（o_o）|\(・_・\)|\(－_－\)|\(・o・\)/)
+    assert.match(rows.at(-2), /^───.*╭╥╮/)
+    assert.match(rows.at(-5), /▄▆/)
+    return rows
+  }
+  await pose()
+  term.conversation.push({ entries, running: true })
+  assert.match((await pose()).at(-3), /▔▔▀▀▀.*正在思考\./)
+  assert.match((await pose(1150)).at(-3), /▀▀▀▔▔/)
+  assert.match((await pose(980)).at(-3), /╰───╯/)
+  term.conversation.push({ entries, running: true, partial: '正在写' })
+  const talking = await pose()
+  assert.match(talking.at(-3), /正在回答/)
+  assert.match(talking.at(-2), /  o  /)
+  assert.match((await pose(180)).at(-2), /  ─  /)
+  term.input.write('新草稿')
+  await pose()
+  const draft = await pose(260)
+  assert.match(draft.at(-3), /▄▄▀▀▀.*正在回答/)
+  assert.equal(draft.at(-1), '> 新草稿')
+  term.output.columns = 36
+  term.output.emit('resize')
+  term.inbox.push([{}])
+  term.conversation.push({ entries, running: true, partial: '继续', queued: 2 })
+  const narrow = await pose()
+  assert.match(narrow.at(-5), /正在回答/)
+  assert.match(narrow.join('\n'), /排队 2/)
+  assert.match(narrow.join('\n'), /待决 1/)
+  term.conversation.push({ entries, running: false })
+  assert.doesNotMatch((await pose()).join('\n'), /正在回答|正在思考/)
+  term.input.write('\x03/quit\r')
+  await term.done
+})
+
+test('嘴型只跟随新增正文，快慢、断流、标点和结束互不干扰', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  let partial = ''
+  async function mouth(ms, delta) {
+    t.mock.timers.tick(ms)
+    if (delta !== undefined) {
+      partial += delta
+      term.conversation.push({ entries: [], running: true, partial })
+    }
+    const rows = await term.screen()
+    assert.match(rows.at(-3), /正在回答/)
+    return rows.at(-2).split('╭╥╮')[1].trim()
+  }
+  assert.equal(await mouth(0, '看'), 'o')
+  assert.equal(await mouth(179, ''), 'o')
+  assert.equal(await mouth(1), '─')
+  assert.equal(await mouth(1200, ''), '─')
+  assert.equal(await mouth(0, '你在写什么呢'), 'o')
+  assert.equal(await mouth(60, '我'), 'o')
+  assert.equal(await mouth(60), '─')
+  assert.equal(await mouth(99, '也'), '─')
+  assert.equal(await mouth(1), '▪')
+  // A comma arriving 20 ms into a movement cannot erase that frame.
+  assert.equal(await mouth(20, '，'), '▪')
+  assert.equal(await mouth(100), '─')
+  assert.equal(await mouth(99, '想'), '─')
+  assert.equal(await mouth(1), 'o')
+  assert.equal(await mouth(10, '。”'), 'o')
+  assert.equal(await mouth(170), '─')
+  assert.equal(await mouth(149, '那'), '─')
+  assert.equal(await mouth(1), 'o')
+  assert.equal(await mouth(15, '个'), 'o')
+  assert.equal(await mouth(165), '─')
+  assert.equal(await mouth(150), '─')
+  assert.equal(await mouth(1000, '   '), '─')
+  assert.equal(await mouth(0, '猫'.repeat(1000)), 'o')
+  assert.equal(await mouth(120), '─')
+  assert.equal(await mouth(100), '─')
+  assert.equal(await mouth(600, '一二三四五六'), 'o')
+  assert.equal(await mouth(20, '七'), 'o')
+  assert.equal(await mouth(100), '─')
+  assert.equal(await mouth(100), '─')
+  assert.equal(await mouth(600, '你好'), 'o')
+  assert.equal(await mouth(160, '。下一句'), 'o')
+  assert.equal(await mouth(20), '─')
+  assert.equal(await mouth(150), '─')
+  assert.equal(await mouth(120, '开始'), '─')
+  assert.equal(await mouth(30), 'o')
+  assert.equal(await mouth(180), '─')
+  assert.equal(await mouth(420, '好'), 'o')
+  term.conversation.push({ entries: [], running: false })
+  assert.match((await term.screen()).at(-2), /  ─  /)
+  const closed = term.text()
+  t.mock.timers.tick(500)
+  await term.screen()
+  assert.equal(term.text(), closed)
+  term.input.write('/quit\r')
+  await term.done
+})
+
+test('高速分块即使每包都带标点也会反复开合，断流后不补播', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  let partial = ''
+  const mouths = []
+  for (let i = 0; i < 60; i++) {
+    if (i) t.mock.timers.tick(20)
+    partial += i % 2 ? '再看下一段。' : '先看这一段，'
+    term.conversation.push({ entries: [], running: true, partial })
+    const lips = (await term.screen()).at(-2).split('╭╥╮')[1].trim()
+    mouths.push(lips)
+  }
+  const trace = mouths.join('')
+  assert.match(trace, /^[o▪]{5}/)
+  assert.ok(trace.split(/─+/).filter(Boolean).length >= 3, trace)
+  assert.ok(trace.includes('o'), trace)
+  for (let i = 0; i < 30; i++) {
+    t.mock.timers.tick(20)
+    const lips = (await term.screen()).at(-2).split('╭╥╮')[1].trim()
+    if (i >= 18) assert.equal(lips, '─')
+  }
+  term.input.write('/quit\r')
+  await term.done
+})
+
+test('极速回答在一次绘制前结束也能看到一次开口，随后自然闭嘴', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 })
+  const term = await terminal(t, [], {}, { avatarDepth: 24 })
+  const reply = { id: 1, role: 'assistant', text: '这句回答来得很快。' }
+  term.conversation.push({ entries: [], running: true, partial: reply.text })
+  term.conversation.push({ entries: [reply], running: false })
+  const rows = await term.screen()
+  assert.match(rows.at(-2), /  [o▪]  /)
+  assert.doesNotMatch(rows.join('\n'), /正在回答/)
+  t.mock.timers.tick(200)
+  assert.match((await term.screen()).at(-2), /  ─  /)
+  term.input.write('/quit\r')
+  await term.done
+})
+
+function faceRow(rows) {
+  const faces = rows.filter(row => /（-_-）|（o_o）|\(・_・\)|\(－_－\)|\(・o・\)/.test(row))
+  assert.equal(faces.length, 1)
+  return rows.indexOf(faces[0])
+}
+
+test('空闲时睡着、睁眼和眨眼，窄屏隐藏尾缀，输入、思考和退出时停止动画', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const term = await terminal(t)
+  async function after(ms) {
+    t.mock.timers.tick(ms)
+    return term.screen()
+  }
+  const idle = await after(1599)
+  assert.equal(idle.at(-3), '（-_-）')
+  for (const [ms, face] of [
+    [1, '（-_-） Z'], [480, '（-_-） Zz'], [480, '（-_-） Zzz'],
+    [960, '（-_-）   Zzz'], [440, '（-_-）      zz'], [400, '（-_-）          z'],
+    [360, '（-_-）'], [1200, '（o_o）'], [440, '（o_o） .'], [360, '（o_o） ..'],
+    [360, '（o_o） ...'], [840, '（-_-） ...'], [160, '（o_o） ...'],
+    [480, '（-_-） ..'], [680, '（-_-） .'], [600, '（-_-）'],
+  ]) {
+    const rows = await after(ms)
+    assert.equal(rows.at(-3), face)
+    assert.deepEqual(rows.slice(0, -3), idle.slice(0, -3))
+    assert.deepEqual(rows.slice(-2), idle.slice(-2))
+    assert.deepEqual(term.cursor(), [24, 3])
+  }
+  await after(1600)
+  term.output.columns = 8
+  term.output.emit('resize')
+  assert.equal((await term.screen()).at(-3), '（-_-）')
+  term.output.columns = 80
+  term.output.emit('resize')
+  assert.equal((await term.screen()).at(-3), '（-_-） Z')
+  term.input.write('草稿')
+  await term.screen()
+  const typed = term.text()
+  assert.deepEqual((await after(9000)).slice(-3), ['（o_o）', idle.at(-2), '> 草稿'])
+  assert.equal(term.text(), typed)
+  term.input.write('\x15')
+  assert.deepEqual(await term.screen(), idle)
+  await after(4000)
+  term.conversation.push({ entries: [], running: true })
+  assert.ok((await term.screen()).includes('(・_・) 正在思考.'))
+  assert.equal((await after(240)).includes('（-_-）'), false)
+  term.conversation.push({ entries: [] })
+  term.output.rows = 3
+  term.output.emit('resize')
+  await term.screen()
+  const tiny = term.text()
+  await after(5000)
+  assert.equal(term.text(), tiny)
+  term.output.rows = 24
+  term.output.emit('resize')
+  assert.deepEqual(await term.screen(), idle)
+  term.input.write('/quit\r')
+  await term.done
+  const closed = term.text()
+  await after(5000)
+  assert.equal(term.text(), closed)
+})
+
+test('提交后通知延迟，表情停在历史末尾，收到运行通知后开始思考', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const entries = [{ id: 1, role: 'user', text: '上文' }]
+  const term = await terminal(t, entries)
+  term.input.write('追问\r')
+  await setImmediate()
+  assert.deepEqual(term.calls, ['追问'])
+  t.mock.timers.tick(300)
+  const pending = await term.screen()
+  const previous = pending.findIndex(row => row.trim() === '上文')
+  assert.ok(previous >= 0)
+  assert.equal(faceRow(pending), previous + 1)
+  assert.equal(pending[previous + 1], '(・_・)')
+  term.conversation.push({ entries: [...entries, { id: 2, role: 'user', text: '追问' }], running: true })
+  const waiting = await term.screen()
+  const question = waiting.findIndex(row => row.trim() === '追问')
+  assert.ok(question > previous)
+  assert.equal(faceRow(waiting), question + 1)
+  assert.equal(waiting[question + 1], '(・_・) 正在思考.')
+})
+
+test('满屏历史中思考提示紧跟最新消息，翻页返回后仍高于输入区表情位置', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const entries = Array.from({ length: 30 }, (_, id) => ({ id, role: 'user', text: `记录 ${id}` }))
+  const term = await terminal(t, entries)
+  term.input.write('新问题\r')
+  await setImmediate()
+  assert.deepEqual(term.calls, ['新问题'])
+  term.conversation.push({ entries: [...entries, { id: 30, role: 'user', text: '新问题' }], running: true })
+  await term.screen()
+  t.mock.timers.tick(200)
+  function checkLatest(rows) {
+    const face = faceRow(rows)
+    assert.ok(face > 0 && face < rows.length - 3)
+    assert.equal(rows[face - 1].trim(), '新问题')
+    assert.equal(rows[face], '(・_・) 正在思考.')
+  }
+  checkLatest(await term.screen())
+  term.input.write('\x1b[5~') // Page Up
+  assert.ok((await term.screen()).some(row => row.trim() === '记录 0'))
+  term.input.write('\x1b[6~') // Page Down
+  checkLatest(await term.screen())
+})
+
+test('全屏表情从输入区随提交上移，排队时只显示一个，完成后回到输入区', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const term = await terminal(t)
+  const idle = await term.screen()
+  assert.equal(idle.at(-3), '（-_-）')
+  assert.match(idle.at(-2), /^─+$/)
+  term.input.write('问题')
+  assert.equal((await term.screen()).at(-3), '（o_o）')
+  term.input.write('\r')
+  await setImmediate()
+  assert.deepEqual(term.calls, ['问题'])
+  const entries = [{ id: 1, role: 'user', text: '问题' }]
+  term.conversation.push({ entries, running: true })
+  await term.screen()
+  t.mock.timers.tick(100)
+  const moving = faceRow(await term.screen())
+  t.mock.timers.tick(100)
+  const waiting = await term.screen()
+  const question = waiting.findIndex(row => row.trim() === '问题')
+  assert.ok(question >= 0)
+  assert.equal(faceRow(waiting), question + 1)
+  assert.ok(moving > question + 1 && moving < idle.length - 3)
+  assert.equal(waiting[question + 1], '(・_・) 正在思考.')
+  term.input.write('下一问\r')
+  await setImmediate()
+  assert.deepEqual(term.calls, ['问题', '下一问'])
+  term.conversation.push({ entries, running: true, queued: 1, partial: '开头' })
+  const queued = await term.screen()
+  assert.match(queued.at(-2), /排队 1/)
+  assert.equal(faceRow(queued), question + 1)
+  assert.match(queued[question + 1], /^\(・o・\) 正在回答\.{1,3}$/)
+  assert.equal(queued[question + 2], 'Neruko: 开头')
+  const next = [...entries, { id: 2, role: 'assistant', text: '完成' }, { id: 3, role: 'user', text: '下一问' }]
+  term.conversation.push({ entries: next, running: true })
+  const resumed = await term.screen()
+  const nextQuestion = resumed.findIndex(row => row.trim() === '下一问')
+  assert.ok(nextQuestion > question)
+  assert.equal(faceRow(resumed), nextQuestion + 1)
+  assert.match(resumed[nextQuestion + 1], /^\(・_・\) 正在思考\.{1,3}$/)
+  term.conversation.push({ entries: [...next, { id: 4, role: 'assistant', text: '结束' }] })
+  const final = await term.screen()
+  assert.equal(faceRow(final), final.length - 3)
+  assert.equal(final.at(-3), '（-_-）')
+})
+
+test('全屏思考提示独占一行，每 400ms 换帧，保留草稿和光标', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const term = await terminal(t)
+  term.input.write('前后\x1b[D')
+  const entries = [{ id: 1, role: 'user', text: '问题' }]
+  const waiting = { entries, running: true }
+  term.conversation.push(waiting)
+  for (const dots of ['.', '..', '...', '.']) {
+    const rows = await term.screen()
+    const question = rows.findIndex(row => row.trim() === '问题')
+    assert.ok(question >= 0)
+    assert.equal(faceRow(rows), question + 1)
+    assert.equal(rows[question + 1], `(・_・) 正在思考${dots}`)
+    assert.equal(rows.at(-1), '> 前后')
+    assert.deepEqual(term.cursor(), [24, 5])
+    const before = term.text()
+    t.mock.timers.tick(399)
+    await setImmediate()
+    assert.equal(term.text(), before)
+    t.mock.timers.tick(1)
+  }
+  term.conversation.push({ ...waiting, partial: '开头' })
+  const streaming = await term.screen()
+  assert.equal(streaming[faceRow(streaming) + 1], 'Neruko: 开头')
+  for (const [view, line] of [
+    [{ entries: [...entries, { id: 2, role: 'assistant', text: '完成' }] }, 'Neruko: 完成'],
+    [{ entries, failed: true }, '本次回答失败。'],
+  ]) {
+    term.conversation.push(view)
+    const rows = await term.screen()
+    assert.ok(rows.includes(line))
+    assert.equal(rows.at(-3), '（o_o）')
+    assert.doesNotMatch(rows.join('\n'), /正在思考|正在回答/)
+    assert.equal(rows.at(-1), '> 前后')
+    const before = term.text()
+    t.mock.timers.tick(1200)
+    await setImmediate()
+    assert.equal(term.text(), before)
+    term.conversation.push(waiting)
+    assert.ok((await term.screen()).includes('(・_・) 正在思考.'))
+  }
+  term.input.write('\x05\x15/quit\r')
+  await term.done
+  const closed = term.text()
+  t.mock.timers.tick(1200)
+  await setImmediate()
+  assert.equal(term.text(), closed)
+})
+
+test('等待时短暂眨眼，点号节奏不变，正文出现时停止眨眼', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const term = await terminal(t)
+  term.input.write('草稿')
+  term.conversation.push({ entries: [], running: true })
+  await term.screen()
+  const check = async (ms, expected) => {
+    t.mock.timers.tick(ms)
+    const rows = await term.screen()
+    assert.equal(rows[faceRow(rows)], expected)
+    assert.equal(rows.at(-1), '> 草稿')
+    assert.deepEqual(term.cursor(), [24, 7])
+  }
+  await check(2400, '(－_－) 正在思考.')
+  await check(159, '(－_－) 正在思考.')
+  await check(1, '(・_・) 正在思考.')
+  await check(240, '(・_・) 正在思考..')
+  await check(2800, '(－_－) 正在思考...')
+  term.conversation.push({ entries: [], running: true, partial: '早上好' })
+  assert.ok((await term.screen()).includes('Neruko: 早上好'))
+  await check(0, '(・o・) 正在回答...')
+  await check(400, '(・o・) 正在回答.')
+  await check(400, '(・o・) 正在回答..')
+  await check(400, '(・o・) 正在回答...')
+  term.conversation.push({ entries: [{ id: 1, role: 'assistant', text: '早上好' }] })
+  await check(0, '（o_o）')
+  const text = term.text()
+  t.mock.timers.tick(4000)
+  await setImmediate()
+  assert.equal(term.text(), text)
 })
 
 test('全屏流式更新保留超过 32 字的预览和草稿，完成后替换预览', async t => {
@@ -353,11 +956,20 @@ test('空输入首次 Ctrl+C 不退出，超时或继续输入会重新计数', 
   await term.done
 })
 
-for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox']) {
+for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox', 'SIGINT', 'SIGTERM']) {
   test(`全屏 ${source} 退出后恢复终端并移除监听`, async t => {
-    const exitListeners = process.listenerCount('exit')
+    const signals = ['exit', 'SIGINT', 'SIGTERM']
+    const listeners = signals.map(signal => process.listeners(signal))
     const term = await terminal(t)
-    if (source === '/quit') {
+    if (source.startsWith('SIG')) {
+      const kill = t.mock.method(process, 'kill', () => true)
+      const handler = process.listeners(source).find(fn => !listeners[signals.indexOf(source)].includes(fn))
+      handler(source)
+      await term.done
+      if (!process.listenerCount(source)) assert.deepEqual(kill.mock.calls[0].arguments, [process.pid, source])
+      assert.equal(term.text().split('\x1b[?1000l').length, 2)
+      assert.equal(term.text().split('\x1b[?1049l').length, 2)
+    } else if (source === '/quit') {
       term.input.write('/quit\r')
       await term.done
     } else if (source.endsWith('Ctrl+C')) {
@@ -386,7 +998,7 @@ for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox'
     assert.equal(term.input.listenerCount('keypress'), 0)
     assert.equal(term.input.listenerCount('end'), 0)
     assert.equal(term.output.listenerCount('resize'), 0)
-    assert.equal(process.listenerCount('exit'), exitListeners)
+    assert.deepEqual(signals.map(signal => process.listeners(signal)), listeners)
     assert.equal(term.conversation.stops, 1)
     assert.equal(term.inbox.stops, 1)
     assert.deepEqual(term.calls, [])

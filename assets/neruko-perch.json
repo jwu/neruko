@@ -1,0 +1,143 @@
+{
+  "colors": {
+    "k": "#161627",
+    "s": "#38384e",
+    "m": "#625f7e",
+    "b": "#8a89a7",
+    "d": "#acaeca",
+    "h": "#d3d5e5",
+    "w": "#f5f5fc",
+    "i": "#e3e3ed",
+    "f": "#ffdfcf",
+    "n": "#ffd4c2",
+    "r": "#c88788",
+    "p": "#eeb4ae",
+    "a": "#463044",
+    "t": "#931f46",
+    "v": "#da284b",
+    "e": "#ff4559",
+    "j": "#f7bf81"
+  },
+  "base": [
+    "                                                                    ",
+    "                     wwwwww     hhh                                 ",
+    "                   wwbbbbb w  hh   hh                               ",
+    "                  w b     bw  h                                     ",
+    "                   b  bmdmmbwhmmmmmmmm                              ",
+    "                kkbbbmdhhhiibhiiiiisssss                            ",
+    "              kkbbmmdhhiiiwwwwwwwwwissksssm                         ",
+    "             kbbmmhhiiiwwwwwwwwwwwwwwiskbssmmk                      ",
+    "           kbbmmhhiiwwwwiiiiiiiiiiiiiiiskbssshb                     ",
+    "          bbmmdhhiwwwiiiiiiiiiiiiiwiiiiissbsshhbb                   ",
+    "        kbkmdhhiiwwiiiiiihiiiiiiihiihhwwwssbsshdkb                  ",
+    "        kbmdhhiwwiiiwwwhhiiiiiiihhhihhhhiisbsshhmb                  ",
+    "       kbkmdhhiiwwwihhhhbiiihiiihbhhhbbhhhisbsshdmb                 ",
+    "       kbmdhhibiiihhhhhbiiihhiiihhbhhbbhhhhsbsshhdkb                ",
+    "      kbkmahhiaibhhhbhhbihhhiiihbpbbhbpbhhhhsbsshdmb                ",
+    "      kbkdsaiaiibhhbhhpbhhbbiiihppppbbpbbhhhbbsshd                  ",
+    "     kbkmdhsabibbhbbhppbhbpbihhbpppmmbmmbbhhbbkshddmkb           b  ",
+    "     kbkmdhasaibhbfbmmmbmmfbhhhfmmmffffffbbhbibshdbmkb          bb  ",
+    "     kbkmdahwsabbkkkkkkkkkfbhhbfkkkkkkkkkfbbbiishhkbkb         bkb  ",
+    "     kbkmdhhwiibkkkkkkkkkkkbhbfkkkkkkkkkkkfbbiibhbkkbbb      bbkkb  ",
+    "     kbkmdhiwibbkkwtkktwwwfbbbffwwtkktwwkkfbbiwihbkskkbbbbbbbkkskb  ",
+    "     kbkmdhiwibffwwvkkwwwwfbffffwwvkkwwwwffbbiwihbkssskkkkkkkssskb  ",
+    "     kbsmdhwiibffwwveevwwwffffffwwveevwwwffbbiwibbkskkkkkkkkkkkskb  ",
+    "     bksmdhwiibffaaaaaaarfffffffaaaaaaarfffbbiiwbbkkkkkkkkkkkkkkkb  ",
+    "     bssmdhwiibppppffffffffffffffffffffppppbbiiwbbkkkkkkkkkkkkkkkkb ",
+    "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkbkbbkkkbkbbkkkb ",
+    "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkkbkkkpkkbkkkkkkb",
+    "   bkssmddiiiibaaffffffffffaaaaffffffffffpaabiiiibkkkkkkmkmkkkkkkkmm",
+    "   bsssmdhiiibb  affffa  fffffffff  affffa  bbiiibk bkkmkkkm bkkkb  ",
+    "     bmddhhdbbb affffffa fffffffff affffffa hddmbbkbssmssbkkbssmssb ",
+    "               affffffffa         affffffffa       bssmsmb  bssmsmb ",
+    "               affpffpffa         affpffpffa        bsssb    bsssb  ",
+    "                apappapa           apappapa                         ",
+    "                 aa  aa             aa  aa                          "
+  ],
+  "variants": [
+    {},
+    {
+      "25": "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkjjkjkkkjjkjkkkb ",
+      "26": "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkjjkkkpkkjkjkkkkb"
+    },
+    {
+      "20": "     kbkmdhiwibbkkwwtkktwwfbbbffwwwtkktwkkfbbiwihbkskkbbbbbbbkkskb  ",
+      "21": "     kbkmdhiwibffwwwvkkwwwfbffffwwwvkkwwwffbbiwihbkssskkkkkkkssskb  ",
+      "22": "     kbsmdhwiibffwwwveevwwffffffwwwveevwwffbbiwibbkskkkkkkkkkkkskb  ",
+      "25": "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkjjkjkkkjjkjkkkb ",
+      "26": "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkjjkkkpkkjkjkkkkb"
+    },
+    {
+      "20": "     kbkmdhiwibbkkwwwtkktwfbbbffwwwwtkktkkfbbiwihbkskkbbbbbbbkkskb  ",
+      "21": "     kbkmdhiwibffwwwwvkkwwfbffffwwwwvkkwwffbbiwihbkssskkkkkkkssskb  ",
+      "22": "     kbsmdhwiibffwwwwveevwffffffwwwwveevwffbbiwibbkskkkkkkkkkkkskb  ",
+      "25": "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkjjkjkkkjjkjkkkb ",
+      "26": "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkjjkkkpkkjkjkkkkb"
+    },
+    {
+      "18": "     kbkmdahwsabbpppppppppfbhhbfpppppppppfbbbiishhkbkb         bkb  ",
+      "19": "     kbkmdhhwiibfffffffffffbhbfffffffffffffbbiibhbkkbbb      bbkkb  ",
+      "20": "     kbkmdhiwibbfkkkkkkkkkfbbbffkkkkkkkkkfkbbiwihbkskkbbbbbbbkkskb  ",
+      "21": "     kbkmdhiwibfkkkkkkkkkkkbfffkkkkkkkkkkkfbbiwihbkssskkkkkkkssskb  ",
+      "22": "     kbsmdhwiibfkkwwwttttwffffffwwwwttttkkfbbiwibbkskkkkkkkkkkkskb  ",
+      "25": "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkjjkjkkkjjkjkkkb ",
+      "26": "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkjjkkkpkkjkjkkkkb"
+    },
+    {
+      "18": "     kbkmdahwsabbpppppppppfbhhbfpppppppppfbbbiishhkbkb         bkb  ",
+      "19": "     kbkmdhhwiibfffffffffffbhbfffffffffffffbbiibhbkkbbb      bbkkb  ",
+      "20": "     kbkmdhiwibbfffffffffffbbbfffffffffffffbbiwihbkskkbbbbbbbkkskb  ",
+      "21": "     kbkmdhiwibfkffffffffkfbfffkffffffffkffbbiwihbkssskkkkkkkssskb  ",
+      "22": "     kbsmdhwiibffkkkkkkkkfffffffkkkkkkkkfffbbiwibbkskkkkkkkkkkkskb  ",
+      "23": "     bksmdhwiibffffffffffffffffffffffffffffbbiiwbbkkkkkkkkkkkkkkkb  ",
+      "25": "    bksmmdhwiibpnfffffffffffffffffffffffnffbbiiwbbkkjjkjkkkjjkjkkkb ",
+      "26": "    bssmddiiiibapffffffffffffffffffffffffffbbiiwibkkjjkkkpkkjkjkkkkb"
+    }
+  ],
+  "timeline": [
+    [
+      1050,
+      0
+    ],
+    [
+      520,
+      1
+    ],
+    [
+      100,
+      2
+    ],
+    [
+      1200,
+      3
+    ],
+    [
+      470,
+      4
+    ],
+    [
+      180,
+      5
+    ],
+    [
+      100,
+      4
+    ],
+    [
+      850,
+      3
+    ],
+    [
+      130,
+      2
+    ],
+    [
+      550,
+      1
+    ],
+    [
+      1350,
+      0
+    ]
+  ]
+}

@@ -1,5 +1,6 @@
 import { clearLine, clearScreenDown, createInterface, cursorTo, moveCursor } from 'node:readline'
-import { chatScreen, draftBreak } from './terminal-screen.js'
+import { screenInput } from './terminal-input.js'
+import { chatScreen, draftBreak, activityIndicator } from './terminal-screen.js'
 
 const show = (value, print = console.log) => print(JSON.stringify(value, null, 2))
 const commands = new Map(Object.entries({
@@ -79,19 +80,32 @@ function observe(rl, conversation, inbox, paint) {
     cursorTo(process.stdout, 0)
     clearLine(process.stdout, 0)
   }
-  function render({ entries, running, partial, queued, failed }) {
+  let view = conversation.value
+  const thinking = activityIndicator(rl, () => drawPrompt())
+  function drawPrompt(force = false) {
     if (rl.closed) return
+    const { running, partial, queued } = view
+    // Keep streaming text in the prompt. Only committed entries enter the scrollback.
+    const preview = partial?.slice(-32).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+    const waiting = thinking(view, process.stdout.columns || 80)
+    const progress = running && (preview || waiting) ? `${nerukoLabel} ${preview || paint('info', waiting)}  ` : ''
+    const queue = queued ? paint('warning', `排队 ${queued}`) + '  ' : ''
+    const next = progress + queue + userLabel + ' '
+    if (!force && prompt === next) return
+    prompt = next
+    rl.setPrompt(prompt)
+    rl.prompt(true)
+  }
+  function render(nextView) {
+    if (rl.closed) return
+    view = nextView
+    const { entries, failed } = view
     const fresh = entries.filter(entry => !seen.has(entry.id))
     seen = new Set(entries.map(entry => entry.id))
     const notifyFailure = failed && !wasFailed
     wasFailed = failed
-    // Keep streaming text in the prompt. Only committed entries enter the scrollback.
-    const preview = partial?.slice(-32).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
-    const progress = running ? `${nerukoLabel} ${preview || paint('info', '回答中…')}  ` : ''
-    const queue = queued ? paint('warning', `排队 ${queued}`) + '  ' : ''
-    const next = progress + queue + userLabel + ' '
-    if (!fresh.length && !notifyFailure && prompt === next) return
-    if (prompt && (fresh.length || notifyFailure)) clearPrompt()
+    const changed = fresh.length > 0 || notifyFailure
+    if (prompt && changed) clearPrompt()
     for (const entry of fresh) {
       const text = entry.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
       const user = entry.role === 'user'
@@ -99,9 +113,7 @@ function observe(rl, conversation, inbox, paint) {
       console.log(user ? body : `${nerukoLabel} ${body}\n`)
     }
     if (notifyFailure) console.log(paint('error', '本次回答失败。') + '\n')
-    prompt = next
-    rl.setPrompt(prompt)
-    rl.prompt(true)
+    drawPrompt(changed)
   }
   render(conversation.value)
   conversation.start(render)
@@ -157,16 +169,19 @@ function handleInterrupts(rl) {
     if (key?.sequence === '\x1b[99;5u') interrupt()
     else last = -Infinity
   }
+  function cancelInterrupt() { last = -Infinity }
+  rl.input.on('scroll', cancelInterrupt)
   rl.on('SIGINT', interrupt)
   rl.input.on('keypress', keypress)
   rl.once('close', () => {
+    rl.input.off('scroll', cancelInterrupt)
     rl.off('SIGINT', interrupt)
     rl.input.off('keypress', keypress)
   })
 }
 
 async function chat(client, getTheme) {
-  let conversation, inbox, rl
+  let conversation, inbox, rl, input
   try {
     if (process.stdin.isTTY) {
       try {
@@ -183,8 +198,9 @@ async function chat(client, getTheme) {
     const header = count => opening(count, theme, paint)
     let print
     if (full) {
-      rl = createInterface({ input: process.stdin, terminal: true, prompt: '' })
-      print = chatScreen(rl, conversation, inbox, paint, header, theme?.bubbles)
+      input = screenInput(process.stdin)
+      rl = createInterface({ input, terminal: true, prompt: '' })
+      print = chatScreen(rl, conversation, inbox, paint, header, theme)
     } else {
       console.log(header(pending.length))
       rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -198,6 +214,7 @@ async function chat(client, getTheme) {
     await Promise.race([readLines(client, rl, print), disconnect])
   } finally {
     rl?.close()
+    input?.dispose()
     if (rl) process.stdin.pause()
     conversation?.stop()
     inbox?.stop()

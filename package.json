@@ -13,6 +13,7 @@
     "@earendil-works/chord": "1.12.0",
     "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-durable": "1.12.0",
+    "highlight.js": "^11.13.0",
     "string-width": "^9.0.0"
   },
   "engines": {

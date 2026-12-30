@@ -6,6 +6,9 @@
 | --- | --- |
 | [neruko.js](../neruko.js) | 兼容原来的 Node 启动命令，只加载 CLI |
 | [src/cli.js](../src/cli.js) | 选择启动方式，连接或启动 Host，分派独立事件进程 |
+| [src/terminal-input.js](../src/terminal-input.js)、[src/terminal-scroll.js](../src/terminal-scroll.js) | 前者分离鼠标报告和导航按键，后者跟踪消息位置、滚动条和自动跟随状态 |
+| [src/terminal-avatar.js](../src/terminal-avatar.js) | 将[趴姿原画](../assets/neruko-perch.json)绘制为透明像素动画，图片协议不可用时用四行前景字符代替 |
+| [src/terminal-highlight.js](../src/terminal-highlight.js) | 按 Markdown 和代码语法标出原文范围，换行后由全屏终端为回答着色 |
 | [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
 | [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅已加载的消息与退出清理 |

@@ -15,7 +15,7 @@ function subscription(value) {
   }
 }
 
-async function terminal(t, entries = [], bubbles, options = {}, history) {
+async function terminal(t, entries = [], bubbles, options = {}, history, initial = {}) {
   const previous = process.env.TERM
   process.env.TERM = 'xterm-256color'
   t.after(() => {
@@ -31,7 +31,7 @@ async function terminal(t, entries = [], bubbles, options = {}, history) {
   output.on('data', chunk => { text += chunk })
   t.mock.getter(process, 'stdin', () => input)
   t.mock.getter(process, 'stdout', () => output)
-  const conversation = subscription({ entries, before: history && '30' })
+  const conversation = subscription({ entries, before: history && '30', ...initial })
   const inbox = subscription([])
   const calls = []
   const done = runTerminal({
@@ -218,6 +218,94 @@ test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位�
 function numbered(first, end) {
   return Array.from({ length: end - first }, (_, i) => ({ id: first + i, role: 'user', text: `记录 ${first + i}` }))
 }
+
+test('首次接入从离线空窗口跟随最新消息，断线时停止思考和回答动画', async t => {
+  const term = await terminal(t, [], {}, { avatarDepth: 24 }, async () => assert.fail('不应补页'),
+    { offline: true, epoch: -1, before: null })
+  assert.match((await term.screen()).at(-2), /离线/)
+  term.input.write('前后\x1b[D')
+  for (const [epoch, partial] of ['', '预览'].entries()) {
+    const view = { entries: numbered(30, 90), before: '30', epoch, running: true, partial }
+    term.conversation.push(view)
+    const online = await term.screen()
+    assert.ok(online.some(row => row.endsWith('记录 89')))
+    assert.match(online.at(-3), partial ? /正在回答/ : /正在思考/)
+    term.conversation.push({ ...view, offline: true })
+    const offline = await term.screen()
+    assert.match(offline.at(-2), /离线/)
+    assert.doesNotMatch(offline.join('\n'), /正在思考|正在回答/)
+    assert.equal(offline.at(-1), '> 前后')
+    assert.deepEqual(term.cursor(), [24, 5])
+  }
+})
+
+test('离线继续翻阅，重连跨页恢复最后位置，期间新回答只显示一次', async t => {
+  const calls = [], pending = Promise.withResolvers()
+  const entries = numbered(30, 90)
+  const term = await terminal(t, entries, { userAlign: 'left' }, {}, ({ before }) => {
+    calls.push(before)
+    if (before === '120') return pending.promise
+    return { entries: numbered(30, 90), before: null }
+  })
+  term.input.write('前后\x1b[D\x1b[5~')
+  term.conversation.push({ entries, offline: true })
+  assert.match((await term.screen()).at(-2), /离线.*重连/)
+  term.input.write('\x1b[1;5H')
+  const row = (await term.screen()).indexOf('记录 30')
+  assert.ok(row >= 0)
+  assert.deepEqual(calls, [])
+  const next = { entries: numbered(120, 150), before: '120', epoch: 1 }
+  term.conversation.push(next)
+  assert.match((await term.screen()).at(-2), /恢复阅读位置/)
+  const reply = { id: 150, role: 'assistant', text: '最新回答' }
+  term.conversation.push({ ...next, entries: [...next.entries, reply] })
+  term.inbox.push([{ id: 42 }])
+  pending.resolve({ entries: numbered(90, 120), before: '90' })
+  await setImmediate()
+  const restored = await term.screen()
+  assert.deepEqual(calls, ['120', '90'])
+  assert.equal(restored[row], '记录 30')
+  assert.match(restored.at(-2), /有新消息.*待决 1/)
+  assert.equal(restored.at(-1), '> 前后')
+  assert.deepEqual(term.cursor(), [24, 5])
+  term.input.write('\x1b[1;5F')
+  assert.equal((await term.screen()).filter(line => line.includes('最新回答')).length, 1)
+})
+
+test('离线回车不离开阅读位置，恢复期间 Ctrl+End 取消继续追页', async t => {
+  const entries = numbered(30, 90), page = Promise.withResolvers(), calls = []
+  const term = await terminal(t, entries, { userAlign: 'left' }, {}, ({ before }) => {
+    calls.push(before)
+    return page.promise
+  })
+  term.input.write('\x1b[5~')
+  const first = (await term.screen())[0]
+  term.conversation.push({ entries, offline: true })
+  term.input.write('\r')
+  assert.equal((await term.screen())[0], first)
+  term.conversation.push({ entries: numbered(120, 150), before: '120', epoch: 1 })
+  assert.equal((await term.screen())[0], first)
+  term.input.write('\x1b[1;5F')
+  const latest = await term.screen()
+  assert.ok(latest.includes('记录 149'))
+  assert.doesNotMatch(latest.at(-2), /恢复|Ctrl\+End/)
+  page.resolve({ entries: numbered(90, 120), before: '90' })
+  await setImmediate()
+  assert.deepEqual(await term.screen(), latest)
+  assert.deepEqual(calls, ['120'])
+})
+
+test('原记录不可用时给出回到最新消息的入口', async t => {
+  const term = await terminal(t, numbered(30, 90), {}, {}, async () => ({ entries: [], before: null }))
+  term.input.write('\x1b[5~')
+  term.conversation.push({ entries: numbered(120, 150), before: '120', epoch: 1 })
+  await setImmediate()
+  assert.match((await term.screen()).at(-2), /原记录不可用.*Ctrl\+End/)
+  term.input.write('\x1b[1;5F')
+  const latest = await term.screen()
+  assert.ok(latest.some(line => line.endsWith('记录 149')))
+  assert.doesNotMatch(latest.at(-2), /原记录|Ctrl\+End/)
+})
 
 test('向上跨两页时保持首条消息、草稿和光标，到开头不再请求', async t => {
   const term = await terminal(t, numbered(60, 90), { userAlign: 'left' })

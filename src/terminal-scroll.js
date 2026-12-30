@@ -3,14 +3,16 @@
 export function transcriptScroll() {
   let top = null, marks = [], grab = null, pinned = false
 
+  // Keep the first message on its original screen row when the header is visible.
+  function anchor() {
+    if (top !== null) return marks.findLast(mark => mark.row <= top) ?? marks[0]
+  }
+
   function reflow(next) {
-    if (top !== null) {
-      // When the header is visible, keep the first message on its original screen row.
-      const anchor = marks.findLast(mark => mark.row <= top) ?? marks[0]
-      if (anchor) {
-        const updated = next.find(mark => mark.id === anchor.id)
-        top = updated ? Math.max(0, updated.row + top - anchor.row) : 0
-      }
+    const current = anchor()
+    if (current) {
+      const updated = next.find(mark => mark.id === current.id)
+      top = updated ? Math.max(0, updated.row + top - current.row) : 0
     }
     marks = next
   }
@@ -64,6 +66,7 @@ export function transcriptScroll() {
 
   return {
     reflow, layout, move,
+    get anchorId() { return anchor()?.id },
     get following() { return top === null },
     follow() { top = grab = null; pinned = false },
   }

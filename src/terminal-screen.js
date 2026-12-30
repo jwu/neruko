@@ -170,7 +170,7 @@ export function activityIndicator(rl, redraw, showReply = false) {
   }
   rl.once('close', stop)
   return (view, columns, perched = false) => {
-    if (!view.running || (view.partial && !showReply) || view.failed || rl.closed) {
+    if (view.offline || !view.running || (view.partial && !showReply) || view.failed || rl.closed) {
       if (timer) stop()
       return ''
     }
@@ -231,6 +231,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
   let previous = [], history = [], scheduled, closed = false, scrollbar = false
   const notices = []
   let cache = new Map(), dirty = true
+  let held, missing = false
   let loading = false, loadFailed = false, nearTop = false, unread = false
   let replyRow = 0, lift, step = 0, submitted = false
 
@@ -268,7 +269,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
 
   function submit(line) {
     const text = line.trim()
-    if (view.running || !text || (text.startsWith('/') && !/^\/(ask|brief|status)(?:\s|$)/.test(text))) return
+    if (view.offline || view.running || !text || (text.startsWith('/') && !/^\/(ask|brief|status)(?:\s|$)/.test(text))) return
     land()
     submitted = true
     step = 0
@@ -295,7 +296,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
       }
     }
     let last
-    for (const entry of view.entries) {
+    for (const entry of held ?? view.entries) {
       appendNotices(last)
       last = entry.id
       marks.push({ row: rows.length, id: entry.id, user: entry.role === 'user' })
@@ -373,7 +374,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     if (following) unread = false
     const pagination = nearTop && (loading ? '正在加载历史' : loadFailed ? '读取失败，上翻重试'
       : !start && view.before === null && '已到开头')
-    const items = [unread && '有新消息', pagination, !following && 'Ctrl+End ↓',
+    const recovery = view.offline ? '离线，正在重连' : held ? '正在恢复阅读位置' : missing && '原记录不可用'
+    const items = [recovery, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !recovery && pagination,
+      !missing && !held && !following && 'Ctrl+End ↓',
       view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean)
     let rule = items.length ? ` ${items.join(' · ')} ` : ''
     let left = '', image = '', ruleSpace = columns
@@ -409,7 +412,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     if (width(rule) > ruleSpace) {
       while (items.length > 1 && width(items.join(' · ')) > ruleSpace) items.pop()
       rule = items.join(' · ')
-      if (width(rule) > ruleSpace) rule = fitLine(loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
+      if (width(rule) > ruleSpace) rule = fitLine(!recovery && loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
     }
     if (height > 1) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
@@ -435,21 +438,32 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     cache.clear()
     invalidate()
   }
+  function finishRecovery(unavailable = false) {
+    held = undefined
+    missing = unavailable
+    invalidate()
+  }
   async function loadEarlier() {
-    if (loading || typeof view.before !== 'string') return
+    if (view.offline || loading || typeof view.before !== 'string') return
+    const epoch = view.epoch
     loading = true
     loadFailed = false
     try {
-      // The subscription delivers the merged snapshot, even if the reader moved on.
-      await conversation.loadEarlier()
+      // Each merged snapshot checks the anchor again, including any offline navigation.
+      do {
+        await conversation.loadEarlier()
+      } while (held && !closed && !view.offline && view.epoch === epoch)
     } catch {
-      loadFailed = true
+      if (view.epoch !== epoch || view.offline) return
+      if (held) finishRecovery(true)
+      else loadFailed = true
     } finally {
-      loading = false
+      if (view.epoch === epoch) loading = false
       refresh()
     }
   }
   function follow() {
+    if (held || missing) finishRecovery()
     nearTop = unread = false
     scroll.follow()
   }
@@ -462,7 +476,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     if (!moved) return
     nearTop = moved.nearTop
     if (nearTop) loadEarlier()
-    if (scroll.following) unread = false
+    if (scroll.following) {
+      unread = false
+      if (held || missing) finishRecovery()
+    }
     refresh()
   }
   function keypress(_, key) {
@@ -473,7 +490,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
       return
     }
     if (key?.name === 'pageup' || key?.name === 'pagedown') navigate({ type: key.name })
-    if (key?.name === 'return' || key?.name === 'enter') follow()
+    if (!view.offline && (key?.name === 'return' || key?.name === 'enter')) follow()
     refresh()
   }
   function terminate(signal) {
@@ -532,14 +549,30 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
     if (next.running || finished || next.queued) submitted = false
     if (next.partial || finished || (next.queued && !next.running)) land()
     if (characters) {
-      if (next.failed) speech.stop()
+      if (next.offline || next.failed) speech.stop()
       else if (finished && reply?.role === 'assistant' && reply.id !== last) {
         if (!view.partial && (view.running || submitted)) speech.update('', reply.text)
         speech.finish()
       } else if (!next.running || !next.partial) speech.stop()
       else if (next.partial !== view.partial) speech.update(view.partial ?? '', next.partial)
     }
+    if (next.offline || next.epoch !== view.epoch) {
+      loading = loadFailed = false
+      submitted = false
+      land()
+    }
+    if (next.epoch !== view.epoch) {
+      // Keep rendering the reader's old window until the new one reaches it.
+      if (scroll.anchorId !== undefined) held ??= view.entries
+      cache.clear()
+    }
     view = next
+    if (held && !view.offline) {
+      const id = scroll.anchorId
+      if (id === undefined || view.entries.some(entry => entry.id === id)) finishRecovery()
+      else if (!view.before || view.entries[0]?.id < id) finishRecovery(true)
+      else loadEarlier()
+    }
     invalidate()
   })
   inbox.start(items => {

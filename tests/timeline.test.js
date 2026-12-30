@@ -38,6 +38,33 @@ test('连续上翻共用请求，跳过隐藏页，晚到的历史不能覆盖�
   assert.equal(calls.length, 2)
 })
 
+test('断线保留已读历史，重连独立补页并丢弃旧请求及重叠消息', async () => {
+  const old = Promise.withResolvers(), current = Promise.withResolvers()
+  const calls = []
+  const { feed, push, ids } = setup(({ before }) => {
+    calls.push(before)
+    if (before === 'old') return old.promise
+    if (before === 'first') return { entries: [entry(150)], before: 'second' }
+    return current.promise
+  })
+  const stale = feed.loadEarlier()
+  push({ entries: [entry(80)], before: 'ignored', offline: true })
+  assert.notEqual(feed.loadEarlier(), stale)
+  assert.deepEqual(ids(), [70, 80])
+  push({ epoch: 1, entries: [entry(150)], before: 'first' })
+  const loading = feed.loadEarlier()
+  await setImmediate()
+  old.resolve({ entries: [entry(7)], before: null })
+  await stale
+  assert.equal(feed.loadEarlier(), loading)
+  assert.deepEqual(ids(), [150])
+  push({ epoch: 1, entries: [entry(150), entry(160)], before: 'new' })
+  current.resolve({ entries: [entry(130), entry(150)], before: null })
+  await loading
+  assert.deepEqual(calls, ['old', 'first', 'second'])
+  assert.deepEqual(ids(), [130, 150, 160])
+})
+
 test('分页失败可重试，关闭后丢弃迟到的结果', async () => {
   let calls = 0
   const pending = Promise.withResolvers()

@@ -81,8 +81,24 @@ export async function connect(dir, { signal, pinned } = {}) {
   }
 }
 
-export function observe(dir, onState) {
+// Pin before the first attach so recovery cannot follow a retargeted symlink.
+export function localHost(dir) {
   const home = realpathSync(dir)
   const pinned = lstatSync(home, { bigint: true })
-  return observeClient(signal => connect(home, { signal, pinned }), onState)
+  const dial = signal => connect(home, { signal, pinned })
+  return {
+    connect: dial,
+    observe(onState, initial) {
+      return observeClient(signal => {
+        if (!initial) return dial(signal)
+        const client = initial
+        initial = undefined
+        return client
+      }, onState)
+    },
+  }
+}
+
+export function observe(dir, onState) {
+  return localHost(dir).observe(onState)
 }

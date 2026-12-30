@@ -10,6 +10,7 @@
 | [src/terminal-avatar.js](../src/terminal-avatar.js) | 将[趴姿原画](../assets/neruko-perch.json)绘制为透明像素动画，图片协议不可用时用四行前景字符代替 |
 | [src/terminal-highlight.js](../src/terminal-highlight.js) | 按 Markdown 和代码语法标出原文范围，换行后由全屏终端为回答着色 |
 | [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
+| [src/terminal-session.js](../src/terminal-session.js) | 让交互式聊天在重连期间保留输入和订阅，按连接区分新旧快照 |
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
 | [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅消息与退出清理 |
 | [src/timeline.js](../src/timeline.js) | 按消息 `id` 合并订阅和历史页，供客户端补读可见消息 |
@@ -92,7 +93,7 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 - **进程**。[前台 Host](../src/host/server.js) 常驻。[自动启动的 Host](../src/host/launcher.js) 初始为临时进程。`chat` 发送 `attach` 后转为常驻，最后一个客户端退出也继续运行。临时 Host 在客户端和请求都清空后自动退出。`stop` 只向已有 Host 请求停止，回执不保证写锁已释放。
 - **对话**。同一目录只有一个写入者。[提交与观察](conversation.md#提交与观察)规定排队和可见窗口。客户端断线不取消常驻 Host 上的对话。
 - **传输**。[本机客户端](../src/local.js)发送的单次 JSON 请求上限为 16 MiB，按 UTF-8 编码计入行末换行符。响应可携带超过 16 MiB 的完整视图。Host 按客户端分别检查发送积压。下一次发送前若已有超过 16 MiB 的数据待写，只断开该连接，其他订阅不受影响。见[大列表订阅测试](../tests/host.test.js)。
-- **重连**。当前终端断线后需手动重新进入。需要自动恢复的本机客户端可选用下方的 `observe`，历史窗口以外的消息仍需[分页读取](conversation.md#历史分页)。
+- **重连**。交互式聊天按下方的[恢复规则](#恢复本机订阅)重新订阅。全屏终端用[历史分页](conversation.md#历史分页)找回阅读位置。管道和一次性命令不自动重连。
 - **提醒**。打开第二个客户端不会新增定时器。检查时机、并发去重和漏跑补发见[提醒规则](events.md#收件箱与提醒)。
 - **收件箱刷新**。Durable 的会话观察无法感知其他进程对 `inbox.sqlite` 的直接写入。Host 单独检测这些变化，建立订阅时覆盖初次查询与开始监听之间的写入。重连或增量缺失时，用最新完整待决列表替换旧列表，丢弃过期响应。仅比较最大编号会漏掉另一端对旧记录的回复。
 - **外部调用**。同一 Host 内同一项目的启动请求串行处理，后到的请求重新检查绑定。此约束不覆盖绕过 Host 的独立进程。Host 隔离 [Herdr 的同步调用](../src/adapters/herdr.js)，避免等待启动时阻塞其他端读取收件箱。异步等待后仍须满足[绑定复查条件](projects.md#联系条件)。

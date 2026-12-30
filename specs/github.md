@@ -58,7 +58,7 @@
 
 ## 阶段示例
 
-以[终端对话可连续使用](https://github.com/jwu/neruko/milestone/1)为例，下表摘取三种用户可观察的结果。实际拆分和依赖见[产品路线图](../ROADMAP.md#近期目标)，验收条件以各 Issue 正文为准。
+以[终端对话可连续使用](https://github.com/jwu/neruko/milestone/1)为例，下表摘取三种用户可观察的结果。实际拆分和依赖见[产品路线图](../ROADMAP.md#已完成里程碑)，验收条件以各 Issue 正文为准。
 
 | Issue 示例 | 可验收的结果 |
 | --- | --- |

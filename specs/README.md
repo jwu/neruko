@@ -8,10 +8,10 @@
 | [代码布局](layout.md) | 运行源码、路径与[多端分层](layout.md#多端分层) |
 | [GitHub 研发跟踪](github.md) | Issue、Project、Milestone 和本地任务的分工 |
 | [Lead](lead.md) | 角色、交接、候选与独立复核 |
-| [权限](authorization.md) | 谁能执行、哪些内容可出仓 |
+| [权限](authorization.md) | 本机信任范围、单次操作确认与数据边界 |
 | [终端对话](terminal.md) | 布局、输入焦点、共享中止与两种窗口的状态样例 |
-| [对话](conversation.md) | 同一身份、重启和只读工具 |
-| [项目](projects.md) | 持久身份、会话地址与错投防护 |
+| [对话](conversation.md) | 共享会话、重启、查询与操作提议 |
+| [项目](projects.md) | 项目登记、单一投递目标与错投防护 |
 | [事件](events.md) | 分流、幂等、漏跑与补发 |
 
 契约记录现有行为、源码入口和能发现退化的样本。操作步骤放在[工作流](../workflows/README.md)。

@@ -14,6 +14,7 @@
 | 跟踪 GitHub Issue、看板和里程碑 | [研发跟踪](specs/github.md) | [分流与验收](workflows/github.md) |
 | 拆分、委派和独立复核 | [角色与交接](specs/lead.md) | [从需求到交付](workflows/change.md) |
 | 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
+| 设计多位 Lead 和跨用户协作 | [协作设计目标](ROADMAP.md#协作设计目标)、[本机信任范围](specs/authorization.md#本机信任范围) | [从需求到交付](workflows/change.md) |
 | 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |
 | 订阅、事件、收件箱与提醒 | [事件与时间](specs/events.md) | [验证](workflows/verify.md) |
 | 更新或回退本机 Host | [权限与数据](specs/authorization.md) | [部署流程](workflows/deploy.md) |

@@ -1,4 +1,5 @@
 import { clearLine, clearScreenDown, createInterface, cursorTo, moveCursor } from 'node:readline'
+import { timeline } from './timeline.js'
 import { screenInput } from './terminal-input.js'
 import { chatScreen, draftBreak, activityIndicator } from './terminal-screen.js'
 
@@ -200,6 +201,9 @@ async function chat(client, getTheme) {
     if (full) {
       input = screenInput(process.stdin)
       rl = createInterface({ input, terminal: true, prompt: '' })
+      if (client.history && conversation.value.before !== undefined) {
+        conversation = timeline(conversation, client.history)
+      }
       print = chatScreen(rl, conversation, inbox, paint, header, theme)
     } else {
       console.log(header(pending.length))

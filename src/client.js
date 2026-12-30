@@ -65,6 +65,7 @@ export function createClient(transport) {
     call,
     submit: ({ text, requestId = globalThis.crypto.randomUUID() }) => call('submit', { text, requestId }),
     wait: submissionId => call('wait', { submissionId }),
+    history: ({ before, limit = 50 } = {}) => call('history', { before, limit }),
     watchConversation: () => request('watchConversation', {}, true),
     watchInbox: () => request('watchInbox', {}, true),
     abortConversation: () => call('abortConversation'),

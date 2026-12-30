@@ -1,14 +1,15 @@
 // null follows the live tail. A numeric offset stays attached to the same
 // message even when the Host's history window drops older entries.
 export function transcriptScroll() {
-  let top = null, marks = [], grab = null
+  let top = null, marks = [], grab = null, pinned = false
 
   function reflow(next) {
     if (top !== null) {
-      const anchor = marks.findLast(mark => mark.row <= top)
+      // When the header is visible, keep the first message on its original screen row.
+      const anchor = marks.findLast(mark => mark.row <= top) ?? marks[0]
       if (anchor) {
         const updated = next.find(mark => mark.id === anchor.id)
-        top = updated ? updated.row + top - anchor.row : 0
+        top = updated ? Math.max(0, updated.row + top - anchor.row) : 0
       }
     }
     marks = next
@@ -16,15 +17,17 @@ export function transcriptScroll() {
 
   function layout(length, room) {
     const bottom = Math.max(0, length - room)
-    if (!bottom) top = null
-    const start = Math.min(top ?? bottom, bottom)
+    // A short viewport can gain a full page above it. Preserve even the blank
+    // space below the anchor until the reader scrolls or returns to the tail.
+    if (!bottom && !pinned) top = null
+    const start = pinned ? top : Math.min(top ?? bottom, bottom)
     const size = bottom && room > 1 ? Math.min(room - 1, Math.max(1, Math.round(room * room / length))) : 0
     const track = room - size
-    const thumb = bottom ? Math.round(start * track / bottom) : 0
+    const thumb = bottom ? Math.round(Math.min(start, bottom) * track / bottom) : 0
     return { start, bottom, size, thumb, track, following: top === null }
   }
 
-  function move(event, length, room, columns) {
+  function move(event, length, room, columns, canLoad) {
     const { type, x, y } = event
     const { start, bottom, size, thumb, track } = layout(length, room)
     const page = Math.max(1, room - 1)
@@ -51,8 +54,17 @@ export function transcriptScroll() {
       case 'release': grab = null; return
       default: return
     }
-    top = !bottom || target >= bottom ? null : Math.max(0, target)
+    const upward = type === 'top' || type === 'previous' || type === 'pageup' ||
+      (type === 'wheel' && event.lines < 0) || ((type === 'press' || type === 'drag') && target < start)
+    const nearTop = upward && target <= Math.min(3, page)
+    pinned = upward && ((pinned && target > bottom) || (!bottom && canLoad && marks.length > 0))
+    top = pinned || (bottom && target < bottom) ? Math.max(0, target) : null
+    return { nearTop }
   }
 
-  return { reflow, layout, move, follow() { top = grab = null } }
+  return {
+    reflow, layout, move,
+    get following() { return top === null },
+    follow() { top = grab = null; pinned = false },
+  }
 }

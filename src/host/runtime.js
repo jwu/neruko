@@ -49,6 +49,11 @@ export function runtime(dir) {
             !requestId.trim() || requestId.length > 256) invalid('请提供消息和唯一的请求编号')
         return (await agent()).submit({ text, requestId })
       }
+      case 'history': {
+        const { historyQuery } = await import('../conversation.js')
+        const query = historyQuery(params)
+        return (await agent()).history(query)
+      }
       case 'wait':
         if (!Number.isSafeInteger(params.submissionId) || params.submissionId < 1) invalid('无效的提交编号')
         return (await agent()).wait(params.submissionId, signal)

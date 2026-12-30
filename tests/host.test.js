@@ -8,6 +8,10 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context'
+import { createModels } from '@earendil-works/pi-ai'
+import { createRegistry, Harness, UserEntry } from '@earendil-works/pi-durable'
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { connect, endpoint } from '../src/local.js'
 import { inbox } from '../src/core/inbox.js'
 
@@ -61,8 +65,30 @@ test('同一 Host 中途接入、停止观察、排队和按编号恢复，重�
     models: [{ id: 'mock', name: 'mock', reasoning: false, input: ['text'], contextWindow: 64000, maxTokens: 2048,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }
   writeFileSync(env.NERUKO_MODELS, JSON.stringify({ providers: { magpie } }))
+  const storage = await openNodeSqliteStorage(join(dir, 'chat.sqlite'))
+  const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, ctx)
+  const root = await harness.root(ctx)
+  const ids = await root.commit(async tx => {
+    const result = []
+    for (let i = 0; i < 261; i++) {
+      const entry = await tx.appendEntry(UserEntry, root.id, { model: [{ role: 'user', content: '同文', timestamp: 1 }] })
+      result.push(entry.id)
+    }
+    return result
+  }, ctx)
+  await harness.close(ctx)
   const { exit } = await start()
   const a = await client(), b = await client()
+  const watch = await b.watchConversation()
+  const initial = watch.value
+  const older = await b.history({ before: initial.before })
+  assert.equal(older.entries.length, 50)
+  for (const before of [null, 1, '', 'bad', 'v1:999999', 'v1:9007199254740992']) {
+    await assert.rejects(b.history({ before }), { code: 'invalid_input' })
+  }
+  for (const limit of [0, 101, 1.5, '1', null]) {
+    await assert.rejects(b.history({ before: initial.before, limit }), { code: 'invalid_input' })
+  }
   assert.equal(statSync(endpoint(dir)).mode & 0o077, 0)
   await assert.rejects(run('host'), /已有对话写入者/)
   const input = { requestId: 'device-a-1', text: '/send demo 仅作文本' }
@@ -75,14 +101,22 @@ test('同一 Host 中途接入、停止观察、排队和按编号恢复，重�
   const second = await b.submit({ text: input.text })
   assert.notEqual(first.submissionId, second.submissionId)
   await until(view, value => value.queued === 1)
+  const refreshed = await until(watch, value => value.entries.at(-1).text === input.text)
+  assert.equal(typeof refreshed.before, 'string')
+  watch.stop()
   view.stop()
   a.close(); b.close()
   release.resolve()
   const c = await client()
   assert.deepEqual(await c.wait(second.submissionId), { text: '答案2' })
   assert.equal(count, 2)
+  const middle = await c.history({ before: older.before, limit: 100 })
+  assert.equal(middle.entries.length, 100)
+  const oldest = await c.history({ before: middle.before })
+  assert.equal(oldest.before, null)
+  assert.deepEqual([oldest, middle, older, initial].flatMap(page => page.entries.map(e => e.id)), ids)
   const done = await c.watchConversation()
-  assert.deepEqual(done.value.entries.map(e => e.text), [input.text, '答案1', input.text, '答案2'])
+  assert.deepEqual(done.value.entries.slice(-4).map(e => e.text), [input.text, '答案1', input.text, '答案2'])
   assert.doesNotMatch(JSON.stringify(done.value), /mock-secret|pi\.live|lookup/)
   await run('stop')
   assert.ok(await done.closed instanceof Error)
@@ -90,6 +124,7 @@ test('同一 Host 中途接入、停止观察、排队和按编号恢复，重�
   await start()
   const d = await client()
   assert.deepEqual(await d.submit(input), first)
+  assert.deepEqual(await d.history({ before: initial.before }), older)
   assert.equal((await d.wait(first.submissionId)).text, '答案1')
   assert.equal(count, 2)
 })
@@ -124,6 +159,7 @@ test('临时目录并发自动启动，退出终端后仍观察外部写入和�
   assert.equal(rejoined.value[0].id, later)
   await a.call('reply', { id: later, body: '好' })
   await until(rejoined, rows => !rows.length)
+  await assert.rejects(a.history({ before: 'bad' }), { code: 'invalid_input' })
   await assert.rejects(a.call('constructor'), { code: 'forbidden' })
   await assert.rejects(a.call('send', { project: 'demo' }), { code: 'invalid_input' })
   assert.equal((await run('brief')).stdout.trim(), '没有待你拍板的事。')
@@ -198,6 +234,7 @@ test('数据目录软链改指后，旧 Host 仍在原写锁目录打开对话',
 test('SDK 不加载 Node 或运行时，终端只依赖终端库', () => {
   const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8')
   assert.doesNotMatch(source('client'), /\bimport\b/)
-  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/terminal-(?:screen|input)\.js)\1)/)
+  assert.doesNotMatch(source('timeline'), /\bimport\b/)
+  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/(?:timeline|terminal-(?:screen|input))\.js)\1)/)
   assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!(?:string-width|\.\/terminal-(?:avatar|highlight|scroll)\.js)\1)/)
 })

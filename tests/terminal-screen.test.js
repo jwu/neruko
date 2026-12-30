@@ -15,7 +15,7 @@ function subscription(value) {
   }
 }
 
-async function terminal(t, entries = [], bubbles, options = {}) {
+async function terminal(t, entries = [], bubbles, options = {}, history) {
   const previous = process.env.TERM
   process.env.TERM = 'xterm-256color'
   t.after(() => {
@@ -31,10 +31,11 @@ async function terminal(t, entries = [], bubbles, options = {}) {
   output.on('data', chunk => { text += chunk })
   t.mock.getter(process, 'stdin', () => input)
   t.mock.getter(process, 'stdout', () => output)
-  const conversation = subscription({ entries })
+  const conversation = subscription({ entries, before: history && '30' })
   const inbox = subscription([])
   const calls = []
   const done = runTerminal({
+    history,
     watchConversation: async () => conversation,
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
@@ -212,6 +213,142 @@ test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位�
   await term.done
   assert.deepEqual(term.calls, ['前中后'])
   assert.ok(term.text().includes('\x1b[?1006l'))
+})
+
+function numbered(first, end) {
+  return Array.from({ length: end - first }, (_, i) => ({ id: first + i, role: 'user', text: `记录 ${first + i}` }))
+}
+
+test('向上跨两页时保持首条消息、草稿和光标，到开头不再请求', async t => {
+  const term = await terminal(t, numbered(60, 90), { userAlign: 'left' })
+  const pages = []
+  term.conversation.loadEarlier = () => {
+    const page = Promise.withResolvers()
+    pages.push(page)
+    return page.promise
+  }
+  term.conversation.push({ entries: numbered(60, 90), before: '60' })
+  term.input.write('前后\x1b[D')
+  await term.screen()
+  for (const [i, first] of [60, 30].entries()) {
+    term.input.write('\x1b[5~\x1b[5~\x1b[5~')
+    const waiting = await term.screen()
+    assert.equal(pages.length, i + 1)
+    const row = waiting.indexOf(`记录 ${first}`)
+    assert.ok(row >= 0)
+    assert.match(waiting.at(-2), /加载/)
+    const next = { entries: numbered(first - 30, 90), before: i ? null : '30' }
+    term.conversation.push(next)
+    pages[i].resolve(next)
+    const loaded = await term.screen()
+    assert.equal(loaded[row], `记录 ${first}`)
+    assert.doesNotMatch(loaded.at(-2), /新消息|开头/)
+    term.conversation.push({ ...next, running: true, partial: '流式更新' })
+    assert.equal((await term.screen())[row], `记录 ${first}`)
+    assert.equal(pages.length, i + 1)
+    assert.equal(loaded.at(-1), '> 前后')
+    assert.deepEqual(term.cursor(), [24, 5])
+  }
+  term.input.write('\x1b[1;5H\x1b[5~')
+  const top = await term.screen()
+  assert.ok(top.includes('记录 0'))
+  assert.match(top.at(-2), /开头/)
+  assert.equal(pages.length, 2)
+})
+
+test('窄屏接近首行时补页，隐藏记录不挡路，收到新消息后能重试', async t => {
+  const calls = []
+  const term = await terminal(t, numbered(30, 48), { userAlign: 'left' }, {}, async ({ before }) => {
+    calls.push(before)
+    if (calls.length === 1) throw Error('offline')
+    if (before === '30') return { entries: [], before: '20' }
+    return { entries: numbered(0, 20), before: null }
+  })
+  Object.assign(term.output, { columns: 32, rows: 12 })
+  term.output.emit('resize')
+  await term.screen()
+  term.input.write('\x1b[5~')
+  await setImmediate()
+  const failed = await term.screen()
+  assert.equal(failed[0], '记录 31')
+  assert.match(failed.at(-2), /失败.*重试/)
+  term.conversation.push({ entries: numbered(30, 49), before: '31' })
+  const held = await term.screen()
+  assert.equal(held[0], failed[0])
+  assert.match(held.at(-2), /有新消息.*重试/)
+  assert.deepEqual(calls, ['30'])
+  term.input.write('\x1b[5~')
+  await setImmediate()
+  const merged = await term.screen()
+  assert.equal(merged[0], '记录 30')
+  assert.deepEqual(calls, ['30', '30', '20'])
+  term.input.write('\x1b[5~')
+  assert.equal((await term.screen())[0], '记录 12')
+})
+
+test('短历史翻页等待时收到流式更新，旧消息插入后仍保留阅读位置', async t => {
+  const entries = numbered(30, 35)
+  const term = await terminal(t, entries, { userAlign: 'left' })
+  const page = Promise.withResolvers()
+  term.conversation.loadEarlier = () => page.promise
+  term.conversation.push({ entries, before: '30' })
+  await term.screen()
+  term.input.write('\x1b[5~')
+  const row = (await term.screen()).indexOf('记录 30')
+  term.conversation.push({ entries, before: '30', running: true, partial: '流式更新' })
+  await term.screen()
+  const next = { entries: numbered(0, 35), before: null, running: true, partial: '流式更新' }
+  term.conversation.push(next)
+  page.resolve(next)
+  assert.equal((await term.screen())[row], '记录 30')
+  term.input.write('\x1b[<64;2;2M')
+  assert.equal((await term.screen())[row + 1], '记录 30')
+  term.input.write('\x1b[1;5F')
+  assert.ok((await term.screen()).includes('Neruko: 流式更新'))
+})
+
+test('上翻失败可重试，另一端追加消息不挪动草稿，回到底部不受迟到分页影响', async t => {
+  const entries = numbered(30, 60)
+  const term = await terminal(t, entries, { userAlign: 'left' }, { avatarDepth: 24 })
+  const other = await terminal(t, entries)
+  const page = Promise.withResolvers()
+  let attempts = 0
+  term.conversation.loadEarlier = () => ++attempts === 1 ? Promise.reject(Error('offline')) : page.promise
+  term.conversation.push({ entries, before: '30' })
+  term.input.write('前后\x1b[D')
+  await term.screen()
+  term.input.write('\x1b[5~')
+  const failed = await term.screen()
+  assert.match(failed.at(-2), /失败.*重试/)
+  term.input.write('\x1b[<64;2;2M')
+  other.input.write('另一端提问\r')
+  await setImmediate()
+  assert.deepEqual(other.calls, ['另一端提问'])
+  const question = { id: 60, role: 'user', text: other.calls[0] }
+  const reply = { id: 61, role: 'assistant', text: '最新回答' }
+  const live = { entries: [...entries, question, reply], before: '30' }
+  other.conversation.push(live)
+  term.conversation.push(live)
+  assert.ok((await other.screen()).includes('Neruko: 最新回答'))
+  const held = await term.screen()
+  assert.equal(attempts, 2)
+  assert.equal(held.indexOf('记录 30'), failed.indexOf('记录 30'))
+  assert.match(held.at(-2), /新消息/)
+  assert.deepEqual(term.cursor(), [24, 5])
+  term.output.columns = 36
+  term.output.emit('resize')
+  assert.match((await term.screen()).at(-2), /有新消息/)
+  term.input.write('\x1b[1;5F')
+  const latest = await term.screen()
+  assert.doesNotMatch(latest.at(-2), /新消息|加载|重试/)
+  assert.equal(latest.filter(row => row.includes('最新回答')).length, 1)
+  const next = { entries: [...numbered(0, 60), question, reply], before: null }
+  term.conversation.push(next)
+  page.resolve(next)
+  assert.deepEqual(await term.screen(), latest)
+  term.input.write('中\r')
+  await setImmediate()
+  assert.deepEqual(term.calls, ['前中后'])
 })
 
 test('不足一屏时滚轮不锁住后续输出，导航会取消连按退出', async t => {

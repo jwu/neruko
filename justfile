@@ -17,6 +17,10 @@ doctor:
 dev:
     npm start
 
+# 离线体验历史翻阅
+history-demo:
+    @node scripts/history-demo.js
+
 # 预览对话气泡，不连接 Host 或改动个人配置
 [positional-arguments]
 bubbles *args:

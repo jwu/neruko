@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream'
 import { format } from 'node:util'
 import { terminalTheme } from '../src/terminal-settings.js'
 import { message } from '../src/terminal-screen.js'
+import { terminalSession } from '../src/terminal-session.js'
 import { runTerminal } from '../src/terminal.js'
 
 function temp(t) {
@@ -35,7 +36,7 @@ async function terminal(t, initial = {}, dir = temp(t), options = {}) {
     })
   }
   const input = Object.assign(new PassThrough(), { isTTY: true })
-  const output = Object.assign(new PassThrough(), { isTTY, columns, getColorDepth: () => depth })
+  const output = Object.assign(new PassThrough(), { isTTY, columns, rows: options.rows, getColorDepth: () => depth })
   let text = ''
   output.on('data', chunk => { text += chunk })
   t.mock.getter(process, 'stdin', () => input)
@@ -44,20 +45,114 @@ async function terminal(t, initial = {}, dir = temp(t), options = {}) {
   const conversation = subscription({ entries: [], ...initial })
   const inbox = subscription([{ id: 1 }])
   const calls = []
-  const done = runTerminal({
+  const client = {
     watchConversation: async () => conversation,
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
     async wait() { calls.push('wait') },
     async call(method) { calls.push(method) },
-  }, 'chat', [], () => terminalTheme(dir))
+  }
+  let update, fail, stopped = 0
+  const session = options.recover && await terminalSession(onState => {
+    update = onState
+    onState({ status: 'connected', client, conversation: conversation.value, inbox: inbox.value })
+    const { promise, resolve } = Promise.withResolvers()
+    fail = resolve
+    return { closed: promise, stop() { stopped++; resolve() } }
+  })
+  const done = runTerminal(session || client, 'chat', [], () => terminalTheme(dir))
   t.after(async () => {
     input.end()
     await done.catch(() => {})
   })
   await new Promise(resolve => setImmediate(resolve))
-  return { conversation, inbox, input, done, calls, output: () => text }
+  return { conversation, inbox, input, done, calls, output: () => text, client, update, fail, stopped: () => stopped }
 }
+
+for (const [mode, rows] of [['逐行', undefined], ['全屏', 16]]) {
+  test(`${mode}离线 Enter 保留中文插入点，重连后只向新连接手动发送`, async t => {
+    const term = await terminal(t, { before: null }, temp(t), { recover: true, rows })
+    term.input.write('提前后\x1b[D')
+    term.update({ status: 'disconnected' })
+    term.input.write('\r中\n')
+    if (!rows) assert.match(term.output(), /断开.*重连/)
+    const calls = []
+    term.update({ status: 'connected', client: {
+      async submit({ text }) { calls.push(text); return {} },
+      async call(method, params) { calls.push([method, params]) },
+    }, conversation: { before: null, entries: [{ id: 7, role: 'assistant', text: '已回答' }] }, inbox: [] })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [])
+    assert.match(term.output(), /已回答/)
+    if (!rows) assert.match(term.output(), /还有 0 件待决/)
+    term.input.write('文\r/send demo 测试\r/quit\r')
+    await term.done
+    assert.deepEqual(term.calls, [])
+    assert.deepEqual(calls, ['提前中文后', ['send', { project: 'demo', text: '测试' }]])
+    assert.equal(term.stopped(), 1)
+  })
+
+  test(`${mode}断线后可退出，离线命令不执行`, async t => {
+    const term = await terminal(t, {}, temp(t), { recover: true, rows })
+    term.update({ status: 'disconnected' })
+    term.input.write('/send demo 禁发\r\x03' + (rows ? '\x03' : '/quit\r'))
+    await term.done
+    assert.deepEqual(term.calls, [])
+    assert.equal(term.stopped(), 1)
+  })
+}
+
+test('逐行 dumb 断线和恢复各自另起一行，完整显示编辑中的草稿', async t => {
+  const term = await terminal(t, {}, temp(t), { recover: true, TERM: 'dumb' })
+  term.input.write('测试草稿')
+  term.update({ status: 'disconnected' })
+  assert.match(term.output(), /测试草稿\r?\n.*正在重连.*> 测试草稿$/)
+  term.input.write('甲\r乙')
+  term.update({ status: 'connected', client: term.client, conversation: { entries: [] }, inbox: [{ id: 1 }] })
+  assert.match(term.output(), /甲乙\r?\n.*> 测试草稿甲乙$/)
+  assert.deepEqual(term.calls, [])
+  term.input.write('\r/quit\r')
+  await term.done
+  assert.deepEqual(term.calls, ['测试草稿甲乙'])
+})
+
+test('恢复会话不会将输入中的草稿写到重定向的输出', async t => {
+  const redirected = Object.assign(new PassThrough(), { isTTY: false })
+  let errors = ''
+  redirected.on('data', chunk => { errors += chunk })
+  t.mock.getter(process, 'stderr', () => redirected)
+  const term = await terminal(t, {}, temp(t), { recover: true, isTTY: false })
+  term.input.write('秘密草稿')
+  term.update({ status: 'disconnected' })
+  term.input.write('保密\r\x03/quit\r')
+  await term.done
+  assert.doesNotMatch(term.output() + errors, /秘密|草稿|保密/)
+  assert.deepEqual(term.calls, [])
+})
+
+test('旧命令回执丢失后逐行重绘保留下一行插入点', async t => {
+  const term = await terminal(t, {}, temp(t), { recover: true })
+  const pending = Promise.withResolvers()
+  term.client.call = () => pending.promise
+  t.mock.method(console, 'error', () => {})
+  term.input.write('/projects\r前后\x1b[D')
+  await new Promise(resolve => setImmediate(resolve))
+  term.update({ status: 'disconnected' })
+  pending.reject(Error('旧请求中断'))
+  await new Promise(resolve => setImmediate(resolve))
+  term.update({ status: 'connected', client: term.client, conversation: { entries: [] }, inbox: [] })
+  term.input.write('中\r/quit\r')
+  await term.done
+  assert.deepEqual(term.calls, ['前中后'])
+})
+
+test('恢复会话终止时传递 SDK 的错误', async t => {
+  const term = await terminal(t, {}, temp(t), { recover: true })
+  const error = Error('Host 数据目录已改变')
+  term.fail(error)
+  await assert.rejects(term.done, cause => cause === error)
+  assert.equal(term.stopped(), 1)
+})
 
 test('逐行 TTY 首次 Ctrl+C 清空草稿，连续两次才退出', async t => {
   const term = await terminal(t)

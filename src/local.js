@@ -4,11 +4,16 @@ import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { createClient } from './client.js'
+import { observeClient } from './reconnect.js'
 
 // Keep the socket inside a directory that only this OS user can traverse.
-export function endpoint(dir) {
+export function endpoint(dir, { pinned } = {}) {
   if (!process.getuid) throw Error('本机 Host 需要 Unix 域套接字和用户权限检查')
   const home = realpathSync(dir)
+  if (pinned) {
+    const { dev, ino } = lstatSync(home, { bigint: true })
+    if (home !== dir || dev !== pinned.dev || ino !== pinned.ino) throw Error('Host 数据目录已改变')
+  }
   let base = join(home, '.host')
   // Darwin's sockaddr_un has room for 103 bytes plus the terminator.
   if (Buffer.byteLength(join(base, 'rpc')) > 103) {
@@ -63,8 +68,37 @@ export function channel(socket, { server = false } = {}) {
   }
 }
 
-export async function connect(dir) {
-  const socket = createConnection(endpoint(dir))
-  await once(socket, 'connect')
-  return createClient(channel(socket))
+export async function connect(dir, { signal, pinned } = {}) {
+  signal?.throwIfAborted()
+  const socket = createConnection(endpoint(dir, { pinned }))
+  try {
+    await once(socket, 'connect', { signal })
+    signal?.throwIfAborted()
+    return createClient(channel(socket))
+  } catch (error) {
+    socket.destroy()
+    throw error
+  }
+}
+
+// Pin before the first attach so recovery cannot follow a retargeted symlink.
+export function localHost(dir) {
+  const home = realpathSync(dir)
+  const pinned = lstatSync(home, { bigint: true })
+  const dial = signal => connect(home, { signal, pinned })
+  return {
+    connect: dial,
+    observe(onState, initial) {
+      return observeClient(signal => {
+        if (!initial) return dial(signal)
+        const client = initial
+        initial = undefined
+        return client
+      }, onState)
+    },
+  }
+}
+
+export function observe(dir, onState) {
+  return localHost(dir).observe(onState)
 }

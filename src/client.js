@@ -2,10 +2,11 @@
 export function createClient(transport) {
   let next = 0
   const pending = new Map()
-  let failure
+  let failure, closed = false
   function end(error) {
+    if (failure) return
     failure = error
-    for (const request of pending.values()) request.fail(error)
+    for (const request of pending.values()) request.fail(error, true)
     pending.clear()
   }
   transport.listen(frame => {
@@ -30,9 +31,17 @@ export function createClient(transport) {
         finish(error)
         if (!failure) transport.send({ id, method: 'unwatch' })
       }
+      const requestId = method === 'submit' ? params?.requestId : undefined
       pending.set(id, {
         watch,
-        fail(error) { if (handle) finish(error); else reject(error) },
+        fail(error, disconnected) {
+          if (handle) return finish(error)
+          if (disconnected && ['submit', 'start', 'send'].includes(method)) {
+            const unknown = Error(`${method} 结果未知，请核对后再试`, { cause: error })
+            if (method === 'submit') unknown.requestId = requestId
+            reject(Object.assign(unknown, { code: 'outcome_unknown', method, frameId: id }))
+          } else reject(error)
+        },
         receive(value) {
           if (!watch) return resolve(value)
           if (!handle) {
@@ -42,6 +51,7 @@ export function createClient(transport) {
                 listener = fn
                 if (handle.value !== value) listener(handle.value)
               },
+              get active() { return pending.has(id) },
               stop: () => stop(),
               closed: new Promise(done => { finish = done }),
             }
@@ -69,6 +79,12 @@ export function createClient(transport) {
     watchConversation: () => request('watchConversation', {}, true),
     watchInbox: () => request('watchInbox', {}, true),
     abortConversation: () => call('abortConversation'),
-    close() { end(Error('客户端已关闭')); transport.close() },
+    get status() { return closed ? 'closed' : failure ? 'disconnected' : 'connected' },
+    close() {
+      if (closed) return
+      closed = true
+      end(Error('客户端已关闭'))
+      transport.close()
+    },
   }
 }

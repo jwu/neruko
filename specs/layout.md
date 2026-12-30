@@ -10,10 +10,12 @@
 | [src/terminal-avatar.js](../src/terminal-avatar.js) | 将[趴姿原画](../assets/neruko-perch.json)绘制为透明像素动画，图片协议不可用时用四行前景字符代替 |
 | [src/terminal-highlight.js](../src/terminal-highlight.js) | 按 Markdown 和代码语法标出原文范围，换行后由全屏终端为回答着色 |
 | [src/terminal-settings.js](../src/terminal-settings.js)、[src/terminal-colors.js](../src/terminal-colors.js) | 前者读取[终端偏好](../GUIDE.md#终端偏好)并合并局部覆盖，后者定义主题与终端前景色降级规则 |
+| [src/terminal-session.js](../src/terminal-session.js) | 让交互式聊天在重连期间保留输入和订阅，按连接区分新旧快照 |
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
 | [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅消息与退出清理 |
 | [src/timeline.js](../src/timeline.js) | 按消息 `id` 合并订阅和历史页，供客户端补读可见消息 |
 | [src/client.js](../src/client.js)、[src/local.js](../src/local.js) | 前者管理请求和订阅，后者通过本机 Unix 域套接字传输逐行 JSON |
+| [src/reconnect.js](../src/reconnect.js) | 协调重连、取消等待和两份订阅快照的交付 |
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
 | [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和只读工具，后者提交对话、等待回答并筛选可见记录 |
 | [src/core/](../src/core/) | 项目路由、收件箱、SQLite 事务、事件分流和定时规则 |
@@ -91,10 +93,22 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 - **进程**。[前台 Host](../src/host/server.js) 常驻。[自动启动的 Host](../src/host/launcher.js) 初始为临时进程。`chat` 发送 `attach` 后转为常驻，最后一个客户端退出也继续运行。临时 Host 在客户端和请求都清空后自动退出。`stop` 只向已有 Host 请求停止，回执不保证写锁已释放。
 - **对话**。同一目录只有一个写入者。[提交与观察](conversation.md#提交与观察)规定排队和可见窗口。客户端断线不取消常驻 Host 上的对话。
 - **传输**。[本机客户端](../src/local.js)发送的单次 JSON 请求上限为 16 MiB，按 UTF-8 编码计入行末换行符。响应可携带超过 16 MiB 的完整视图。Host 按客户端分别检查发送积压。下一次发送前若已有超过 16 MiB 的数据待写，只断开该连接，其他订阅不受影响。见[大列表订阅测试](../tests/host.test.js)。
-- **重连**。当前终端断线后需手动重新进入，重新订阅当前视图，不自动重放请求。多端目标要求重连时先恢复视图，按需用 [ConversationTranscript](https://github.com/earendil-works/pi/blob/v1.12.0/packages/durable/README.md#watching-a-conversation) 衔接缺失的历史窗口。
+- **重连**。交互式聊天按下方的[恢复规则](#恢复本机订阅)重新订阅。全屏终端用[历史分页](conversation.md#历史分页)找回阅读位置。管道和一次性命令不自动重连。
 - **提醒**。打开第二个客户端不会新增定时器。检查时机、并发去重和漏跑补发见[提醒规则](events.md#收件箱与提醒)。
 - **收件箱刷新**。Durable 的会话观察无法感知其他进程对 `inbox.sqlite` 的直接写入。Host 单独检测这些变化，建立订阅时覆盖初次查询与开始监听之间的写入。重连或增量缺失时，用最新完整待决列表替换旧列表，丢弃过期响应。仅比较最大编号会漏掉另一端对旧记录的回复。
 - **外部调用**。同一 Host 内同一项目的启动请求串行处理，后到的请求重新检查绑定。此约束不覆盖绕过 Host 的独立进程。Host 隔离 [Herdr 的同步调用](../src/adapters/herdr.js)，避免等待启动时阻塞其他端读取收件箱。异步等待后仍须满足[绑定复查条件](projects.md#联系条件)。
+
+### 恢复本机订阅
+
+[本机 SDK](../src/local.js) 的 `observe(dir, onState)` 要求数据目录已存在。SDK 记录初次解析的真实路径、设备号和 inode。重连时，入口软链改指不影响已选定的路径。如果该路径换成了另一个目录，或套接字目录不再由当前用户独占，观察就会终止。
+
+Host 暂不可用时，SDK 间隔一段时间再连接，逐步延长间隔。即使用户显式停止了 Host，SDK 也只等待，不启动进程。
+
+同步回调 `onState` 收到 `{ status: 'disconnected', error }` 时，客户端应停用旧连接。每次接入都先取得对话窗口和完整待决列表，再交付 `{ status: 'connected', client, conversation, inbox }`。任一订阅更新时，回调都带上两份最新视图。两份视图分别读取，不能据此推断它们来自同一笔事务。旧连接的迟到响应不再更新视图。
+
+`observe` 返回观察句柄 `watch`。调用 `watch.stop()` 会取消等待并关闭当前连接。关闭当前 `client` 也会结束观察。正常结束时 `await watch.closed` 得到 `undefined`，异常终止时得到 `Error`。一次性连接 `connect(dir)` 仍在断线后结束。
+
+SDK 只恢复订阅，不重发操作。`submit`、`start` 或 `send` 发出后丢失回执时，错误码为 `outcome_unknown`。`method` 和 `frameId` 标识原连接中的操作，不能跨连接去重。`submit` 另附原 `requestId`，供调用方核对。启动和发信需要单独核实结果。见[双端断线测试](../tests/host.test.js)。
 
 ### Chord 的适用范围
 

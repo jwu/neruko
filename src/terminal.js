@@ -45,15 +45,35 @@ async function execute(client, command, args, interactive = false, print = conso
   if (!interactive || !process.stdin.isTTY) print((await client.wait(receipt.submissionId)).text)
 }
 
+// Consume Enter before readline clears the draft and the screen follows the tail.
+function guardSubmission(rl, client) {
+  function guard(_, key) {
+    if (client.current || key?.meta || !['return', 'enter'].includes(key?.name)) return
+    if (rl.line.trim() !== '/quit') key.name = 'escape'
+  }
+  rl.input.prependListener('keypress', guard)
+  rl.once('close', () => rl.input.off('keypress', guard))
+}
+
+function redrawPrompt(rl) {
+  rl.prompt(true)
+  // Dumb terminals only print the prompt. Readline retains the line internally.
+  if (process.env.TERM === 'dumb' && rl.terminal && rl.output) rl.output.write(rl.line)
+}
+
 async function readLines(client, rl, print) {
+  // Pin each line to the connection at Enter, even while awaiting a prior call.
+  const sources = []
+  if ('current' in client) rl.on('line', () => sources.push(client.current))
   for await (const input of rl) {
+    const source = 'current' in client ? sources.shift() : client
     const line = (print ? input.replaceAll(draftBreak, '\n') : input).trim()
     if (line === '/quit') break
-    if (line) {
+    if (line && source) {
       const [command, ...args] = line.startsWith('/') ? line.slice(1).split(/\s+/) : ['ask', line]
-      try { await execute(client, command, args, true, print) } catch (error) { (print ?? console.error)(error.message) }
+      try { await execute(source, command, args, true, print) } catch (error) { (print ?? console.error)(error.message) }
     }
-    if (!print && process.stdin.isTTY && !rl.closed) rl.prompt()
+    if (!print && process.stdin.isTTY && !rl.closed) redrawPrompt(rl)
   }
 }
 
@@ -62,7 +82,8 @@ function observe(rl, conversation, inbox, paint) {
   const nerukoLabel = paint('neruko', 'Neruko:')
   // Readline has echoed the submitted line and advanced one row. Only the
   // subscription should leave a permanent copy, even for identical questions.
-  if (rl.terminal) rl.on('line', input => {
+  const dumb = process.env.TERM === 'dumb'
+  if (rl.terminal && rl.output && !dumb) rl.on('line', input => {
     const line = input.trim()
     if (!line || (line.startsWith('/') && !/^\/(ask|brief|status)(?:\s|$)/.test(line))) return
     const current = rl.getPrompt()
@@ -78,8 +99,10 @@ function observe(rl, conversation, inbox, paint) {
   let wasFailed = false
   let prompt
   function clearPrompt() {
-    cursorTo(process.stdout, 0)
-    clearLine(process.stdout, 0)
+    if (!rl.output) return
+    if (dumb) return rl.output.write('\n')
+    cursorTo(rl.output, 0)
+    clearLine(rl.output, 0)
   }
   let view = conversation.value
   const thinking = activityIndicator(rl, () => drawPrompt())
@@ -88,17 +111,20 @@ function observe(rl, conversation, inbox, paint) {
     const { running, partial, queued } = view
     // Keep streaming text in the prompt. Only committed entries enter the scrollback.
     const preview = partial?.slice(-32).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
-    const waiting = thinking(view, process.stdout.columns || 80)
+    const waiting = thinking(view.offline ? {} : view, process.stdout.columns || 80)
     const progress = running && (preview || waiting) ? `${nerukoLabel} ${preview || paint('info', waiting)}  ` : ''
     const queue = queued ? paint('warning', `排队 ${queued}`) + '  ' : ''
-    const next = progress + queue + userLabel + ' '
+    const status = view.offline ? paint('warning', '连接已断开，正在重连。可编辑，恢复后按 Enter 发送，/quit 退出。') : progress + queue
+    const next = status + userLabel + ' '
     if (!force && prompt === next) return
+    if (dumb && prompt && !force) clearPrompt()
     prompt = next
     rl.setPrompt(prompt)
-    rl.prompt(true)
+    redrawPrompt(rl)
   }
   function render(nextView) {
     if (rl.closed) return
+    if (!rl.output && view.offline !== nextView.offline) console.log(nextView.offline ? '连接已断开，正在重连。' : '已恢复连接。')
     view = nextView
     const { entries, failed } = view
     const fresh = entries.filter(entry => !seen.has(entry.id))
@@ -127,7 +153,7 @@ function observe(rl, conversation, inbox, paint) {
     if (!changed) return
     clearPrompt()
     console.log(paint('warning', fresh ? `新增 ${fresh} 件待决，输入 /brief 查看。` : `还有 ${pending.size} 件待决。`))
-    rl.prompt(true)
+    redrawPrompt(rl)
   })
 }
 
@@ -207,12 +233,17 @@ async function chat(client, getTheme) {
       print = chatScreen(rl, conversation, inbox, paint, header, theme)
     } else {
       console.log(header(pending.length))
-      rl = createInterface({ input: process.stdin, output: process.stdout })
+      // Keep drafts out of redirected output, even during a prompt refresh.
+      const redirected = 'current' in client && !process.stdout.isTTY
+      const output = redirected ? (process.stderr.isTTY ? process.stderr : undefined) : process.stdout
+      rl = createInterface({ input: process.stdin, output, terminal: redirected || process.stdout.isTTY })
       if (!conversation) return await readLines(client, rl)
       observe(rl, conversation, inbox, paint)
     }
+    if ('current' in client) guardSubmission(rl, client)
     if (rl.terminal) handleInterrupts(rl)
-    const disconnect = Promise.race([conversation.closed, inbox.closed]).then(() => {
+    const disconnect = Promise.race([conversation.closed, inbox.closed]).then(error => {
+      if (error && 'current' in client) throw error
       throw Error('连接已断开，请重新运行 chat 重连。')
     })
     await Promise.race([readLines(client, rl, print), disconnect])

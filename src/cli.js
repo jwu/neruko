@@ -2,7 +2,8 @@ import { mkdirSync } from 'node:fs'
 import { fork } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { defaultHome } from './paths.js'
-import { connect } from './local.js'
+import { localHost } from './local.js'
+import { terminalSession } from './terminal-session.js'
 import { terminalTheme } from './terminal-settings.js'
 import { runTerminal } from './terminal.js'
 
@@ -23,9 +24,9 @@ function launch() {
   })
 }
 
-async function open(dir, command) {
+async function open(host, command) {
   for (let attempt = 0; attempt < 50; attempt++) {
-    try { return await connect(dir) } catch (error) {
+    try { return await host.connect() } catch (error) {
       if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error
       if (command === 'stop') throw Error('此目录没有运行中的 Host')
       if (attempt === 0 || attempt === 20) await launch()
@@ -49,7 +50,8 @@ async function main() {
     const { runSource } = await import('./host/sources.js')
     return runSource(dir, command, args[0])
   }
-  const client = await open(dir, command)
+  const host = localHost(dir)
+  const client = await open(host, command)
   try {
     if (command === 'stop') {
       await client.call('shutdown')
@@ -57,7 +59,10 @@ async function main() {
       return
     }
     if (command === 'chat') await client.call('attach')
-    await runTerminal(client, command, args, () => terminalTheme(dir))
+    const session = command === 'chat' && process.stdin.isTTY
+      ? await terminalSession(onState => host.observe(onState, client))
+      : client
+    await runTerminal(session, command, args, () => terminalTheme(dir))
   } finally { client.close() }
 }
 

@@ -117,7 +117,7 @@ if (fs.existsSync('hold')) {
   if (fs.existsSync('hold')) process.exit(1)
 }
 const pi = { address: 't1', cwd: '/repo', agent: 'pi', state: 'live', status: 'idle', private: 'SECRET' }
-console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : pi))
+console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : { ...pi, foreground: { cwd: pi.cwd } }))
 `, { mode: 0o700 })
   process.env.PATH = dir
   const calls = () => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').map(JSON.parse)
@@ -136,7 +136,7 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : pi))
   const started = await hold(() => Promise.all([call('start', { project }), call('start', { project })]),
     async () => assert.deepEqual(await call('pending'), []))
   assert.deepEqual(started.map(row => row.address), ['t1', 't1'])
-  assert.deepEqual(calls().map(args => args[0]), ['run', 'ls'])
+  assert.deepEqual(calls().map(args => args[0]), ['run', 'ls', 'get'])
   assert.equal(calls()[0].at(-1), '/skill:lead')
   assert.doesNotMatch(JSON.stringify(await call('discover')), /SECRET/)
   await call('adopt', { project, address: 't1' })
@@ -144,7 +144,7 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : pi))
   assert.deepEqual(await send(), { address: 't1', sent: true })
   assert.deepEqual(calls().at(-1), ['send', '--json', '--', 't1', '--hello'])
   await hold(() => assert.rejects(send(), /绑定已改变/), () => call('register', registration))
-  assert.equal(calls().at(-1)[0], 'ls')
+  assert.equal(calls().at(-1)[0], 'get')
   await hold(() => assert.rejects(call('start', { project }), /未绑定 t1/),
     () => call('register', { ...registration, cwd: '/new' }))
   assert.equal((await call('projects'))[0].cwd, '/new')

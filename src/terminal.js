@@ -5,9 +5,9 @@ import { chatScreen, draftBreak, activityIndicator } from './terminal-screen.js'
 
 const show = (value, print = console.log) => print(JSON.stringify(value, null, 2))
 const commands = new Map(Object.entries({
-  self: () => ({}), projects: () => ({}), discover: () => ({}),
+  self: () => ({}), projects: () => ({}), discover: address => address === undefined ? {} : { address },
   register: (project, machine, ...path) => ({ project, machine, cwd: path.join(' ') }),
-  adopt: (project, address) => ({ project, address }),
+  adopt: (project, address) => address === undefined ? { project } : { project, address },
   start: project => ({ project }),
   send: (project, ...text) => ({ project, text: text.join(' ') }),
   subscriptions: () => ({}),

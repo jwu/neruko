@@ -32,6 +32,7 @@ export function eventReader(box, project) {
 
 export async function watch(box, name) {
   const project = box.registry.get(name)
+  if (project.address?.startsWith('direct:')) throw Error('直连回报请用 /inbox 查看，watch 只支持 Herdr')
   if (!project.address) throw Error('请先绑定在线 Lead')
   const read = eventReader(box, project)
   const child = spawn('hc', ['events', '--json', '--terminal', project.address], { stdio: ['ignore', 'pipe', 'inherit'] })

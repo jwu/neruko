@@ -10,7 +10,7 @@ try {
   const registry = projects(db, hc)
   let result
   switch (method) {
-    case 'discover': result = registry.discover(); break
+    case 'discover': result = registry.discover(address); break
     case 'adopt': result = registry.adopt(project, address); break
     case 'start': result = registry.lead(project); break
     case 'send': result = registry.lead(project, text); break

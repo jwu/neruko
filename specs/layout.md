@@ -19,6 +19,7 @@
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
 | [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和只读工具，后者提交对话、等待回答并筛选可见记录 |
 | [src/core/](../src/core/) | 项目路由、收件箱、SQLite 事务、事件分流和定时规则 |
+| [extensions/](../extensions/) | 用户按需加载的 Pi 扩展，通过本机连接接收消息和回报结果 |
 | [src/adapters/](../src/adapters/) | 执行 Herdr 命令、读取事件流和接收 HTTP 请求 |
 | [tests/](../tests/) | Node 测试、模拟服务和隔离数据 |
 | [scripts/](../scripts/) | 仓库维护脚本，包括[按需预览](../workflows/change.md#按需预览)和[独立安装的更新与回退](../workflows/deploy.md)。正式聊天的启动不依赖这些脚本 |
@@ -59,7 +60,7 @@ CLI / TUI / App / WebUI
 | Pi Durable | 维护对话记录、运行进度、输入队列和任务恢复。Host 从会话视图生成客户端状态 |
 | core | 维护[项目绑定](projects.md)、[首次回复、去重和提醒](events.md)等规则及事务。现有 SQLite 实现可保留 |
 
-Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js) 接入 Durable。项目模块决定能否启动或发信，Herdr 适配器负责平台差异、命令参数与执行。当前 [projects.js](../src/core/projects.js) 仍拼装启动参数，客户端不能依赖这套参数。
+Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js) 接入 Durable。[通信渠道](../src/host/agent-routes.js)按项目绑定选择直连或 Herdr，项目模块决定能否启动或发信，Herdr 适配器负责平台差异、命令参数与执行。当前 [projects.js](../src/core/projects.js) 仍拼装启动参数，客户端不能依赖这套参数。
 
 ### 同一个操作在各端的含义
 

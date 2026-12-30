@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { Worker } from 'node:worker_threads'
-import { ProjectError, validAddress, validProjectName } from '../core/projects.js'
+import { agentAddress, agentRoutes } from './agent-routes.js'
+import { ProjectError, validProjectName } from '../core/projects.js'
 import { root } from '../paths.js'
 
 class OperationError extends Error {
@@ -9,7 +10,7 @@ class OperationError extends Error {
 const invalid = message => new OperationError('invalid_input', message)
 const text = value => typeof value === 'string' && value.trim() && !value.includes('\0')
 const fields = {
-  project: validProjectName, machine: validProjectName, address: validAddress,
+  project: validProjectName, machine: validProjectName, address: agentAddress,
   cwd: value => text(value) && isAbsolute(value),
   lead: text, body: text, text,
   kind: value => ['info', 'ask'].includes(value),
@@ -39,12 +40,13 @@ function external(dir, method, params) {
 }
 
 // The socket layer authenticates the local user. No caller-supplied permissions.
-export function operations(dir, box, { preview = false } = {}) {
+export function operations(dir, box, { preview = false, link } = {}) {
+  const routes = agentRoutes(box.registry, link, (method, params) => external(dir, method, params))
   const starts = new Map()
   async function start(params) {
     const { project } = params
     const previous = starts.get(project) ?? Promise.resolve()
-    const current = previous.catch(() => {}).then(() => external(dir, 'start', params))
+    const current = previous.catch(() => {}).then(() => routes.contact('start', params))
     starts.set(project, current)
     try { return await current } finally {
       if (starts.get(project) === current) starts.delete(project)
@@ -57,11 +59,11 @@ export function operations(dir, box, { preview = false } = {}) {
       return box.registry.self(cwd)
     }],
     projects: [[], box.registry.list],
-    discover: [[], () => external(dir, 'discover', {})],
+    discover: [['address'], routes.discover],
     register: [['project', 'machine', 'cwd'], p => box.registry.register(p.project, p.machine, p.cwd)],
-    adopt: [['project', 'address'], p => external(dir, 'adopt', p)],
+    adopt: [['project', 'address'], routes.adopt],
     start: [['project'], start],
-    send: [['project', 'text'], p => external(dir, 'send', p)],
+    send: [['project', 'text'], p => routes.contact('send', p)],
     subscriptions: [[], box.subscriptions],
     subscribe: [['project', 'topic', 'kind'], p => box.subscribe(p.project, p.topic, p.kind)],
     unsubscribe: [['project', 'topic'], p => box.unsubscribe(p.project, p.topic)],
@@ -93,6 +95,7 @@ export function operations(dir, box, { preview = false } = {}) {
       throw invalid('操作参数无效')
     const input = {}
     for (const key of keys) {
+      if (key === 'address' && !Object.hasOwn(params, key)) continue
       if (method === 'subscribe' && key === 'kind' && !Object.hasOwn(params, key)) continue
       const value = params[key]
       const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 : fields[key](value)
@@ -102,6 +105,8 @@ export function operations(dir, box, { preview = false } = {}) {
     try { return await run(input) } catch (error) {
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
       if (error instanceof OperationError) throw error
+      if (error instanceof ProjectError && error.code === 'outcome_unknown')
+        throw new OperationError(error.code, `${error.message}（${error.id}）`)
       if (error instanceof ProjectError) throw invalid(error.message)
       throw new OperationError('operation_failed', '操作失败，请检查本地服务')
     }

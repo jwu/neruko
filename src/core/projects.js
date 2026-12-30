@@ -10,8 +10,12 @@ export function validAddress(value) {
   return typeof value === 'string' && /^(?:[a-z0-9_][a-z0-9_.-]*\/)?[a-z0-9_-]+$/i.test(value)
 }
 
+function validCwd(cwd) {
+  return typeof cwd === 'string' && isAbsolute(cwd) && !cwd.includes('\0')
+}
+
 function location({ address, cwd }) {
-  if (!validAddress(address) || typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0'))
+  if (!validAddress(address) || !validCwd(cwd))
     throw new ProjectError('Herdr 会话位置无效')
   return { machine: address.includes('/') ? address.split('/')[0] : 'local', cwd }
 }
@@ -27,10 +31,22 @@ export function projects(db, run) {
     if (!project) throw new ProjectError('项目未登记')
     return project
   }
-  function discover() {
-    return run('ls', '--json').terminals.filter(t => t.agent === 'pi' && t.state === 'live')
-      .map(t => ({ address: t.address, ...location(t),
-        status: ['idle', 'working', 'done', 'blocked', 'error'].includes(t.status) ? t.status : null }))
+  function discover(address) {
+    const live = run('ls', '--json').terminals.filter(t =>
+      t?.agent === 'pi' && t.state === 'live' && validAddress(t.address))
+    function summary(t, cwd) {
+      return { address: t.address, ...location({ address: t.address, cwd }),
+        status: ['idle', 'working', 'done', 'blocked', 'error'].includes(t.status) ? t.status : null }
+    }
+    if (address === undefined) return live.filter(t => validCwd(t.cwd)).map(t => summary(t, t.cwd))
+    const target = live.find(t => t.address === address)
+    if (!target) return []
+    // ls reports the launch directory, which can differ from the foreground process's cwd.
+    const detail = run('get', address, '--json')
+    if (detail?.address !== address) throw new ProjectError('Herdr 会话地址不符')
+    if ((detail.agent && detail.agent !== 'pi') || (detail.state && detail.state !== 'live'))
+      throw new ProjectError('Herdr 会话状态已改变')
+    return [summary(target, detail.foreground?.cwd)]
   }
   function validate(name, machine, cwd) {
     if (![name, machine].every(validProjectName) || !cwd || !isAbsolute(cwd))
@@ -44,7 +60,8 @@ export function projects(db, run) {
   }
   function adopt(name, address) {
     const previous = find(name)
-    const target = discover().find(t => t.address === address)
+    if (!validAddress(address)) throw new ProjectError('Herdr 会话地址无效')
+    const [target] = discover(address)
     if (!target) throw new ProjectError('未找到在线 Pi 会话')
     validate(name, target.machine, target.cwd)
     const saved = previous
@@ -58,7 +75,8 @@ export function projects(db, run) {
   }
   function lead(name, message) {
     const p = get(name)
-    const target = p.address && discover().find(t => t.address === p.address)
+    if (p.address && !validAddress(p.address)) throw new ProjectError('项目绑定已改变，请重新核对')
+    const target = p.address && discover(p.address)[0]
     const current = get(name)
     if (current.address !== p.address || current.machine !== p.machine || current.cwd !== p.cwd)
       throw new ProjectError('项目绑定已改变，请重新核对')

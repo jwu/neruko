@@ -4,9 +4,10 @@ import { lstatSync, realpathSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { channel, endpoint } from '../local.js'
+import { openAgentLink } from './agent-link.js'
 import { runtime } from './runtime.js'
 
-const publicErrors = new Set(['queued_after_failure', 'invalid_input', 'not_pending', 'forbidden', 'operation_failed', 'agent_unavailable'])
+const publicErrors = new Set(['queued_after_failure', 'invalid_input', 'not_pending', 'forbidden', 'operation_failed', 'agent_unavailable', 'outcome_unknown'])
 function safeError(error) {
   return publicErrors.has(error?.code)
     ? { code: error.code, message: error.message }
@@ -74,7 +75,7 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
   const lock = new DatabaseSync(join(dir, 'writer.sqlite'), { timeout: 0 })
   const peers = new Set(), jobs = new Set()
   const done = Promise.withResolvers()
-  let host, idle, closing = false
+  let host, link, idle, closing = false
   const lifecycle = {
     get closing() { return closing },
     attach() {
@@ -120,7 +121,8 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
       throw error
     }
     if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) unlinkSync(path)
-    host = runtime(dir, { preview })
+    if (!preview) link = await openAgentLink(dir, { report: event => host.agentReport(event) })
+    host = runtime(dir, { preview, link })
     if (!temporary) host.start(true)
     server.listen(path)
     await once(server, 'listening')
@@ -135,7 +137,7 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
     if (server.listening) shutdown()
     try {
       await Promise.allSettled(jobs)
-      await host?.close()
+      try { await link?.close() } finally { await host?.close() }
     } finally { lock.close() }
   }
 }

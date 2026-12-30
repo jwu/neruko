@@ -7,7 +7,8 @@ import { createClient } from './client.js'
 import { observeClient } from './reconnect.js'
 
 // Keep the socket inside a directory that only this OS user can traverse.
-export function endpoint(dir, { pinned } = {}) {
+export function endpoint(dir, { pinned, name = 'rpc' } = {}) {
+  if (name !== 'rpc' && name !== 'agents') throw Error('未知的 Host 通信端点')
   if (!process.getuid) throw Error('本机 Host 需要 Unix 域套接字和用户权限检查')
   const home = realpathSync(dir)
   if (pinned) {
@@ -16,7 +17,7 @@ export function endpoint(dir, { pinned } = {}) {
   }
   let base = join(home, '.host')
   // Darwin's sockaddr_un has room for 103 bytes plus the terminator.
-  if (Buffer.byteLength(join(base, 'rpc')) > 103) {
+  if (Buffer.byteLength(join(base, name)) > 103) {
     const key = createHash('sha256').update(home).digest('hex').slice(0, 32)
     base = `/tmp/neruko-${process.getuid()}-${key}`
   }
@@ -26,7 +27,38 @@ export function endpoint(dir, { pinned } = {}) {
   const stat = lstatSync(base)
   if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
     throw Error('Host 通信目录必须由当前用户独占')
-  return join(base, 'rpc')
+  return join(base, name)
+}
+
+// Agent frames have the same byte limit in both directions, including LF.
+export function agentChannel(socket, receive) {
+  const limit = 64 * 1024
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let parts = [], size = 0
+  socket.on('error', () => socket.destroy())
+  socket.on('data', chunk => {
+    let start = 0
+    while (start < chunk.length && !socket.destroyed) {
+      const end = chunk.indexOf(10, start)
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end)
+      size += part.length
+      if (size >= limit) return socket.destroy()
+      parts.push(part)
+      if (end < 0) return
+      try {
+        receive(JSON.parse(decoder.decode(Buffer.concat(parts, size))))
+      } catch { return socket.destroy() }
+      parts = []
+      size = 0
+      start = end + 1
+    }
+  })
+  return frame => {
+    const data = JSON.stringify(frame) + '\n'
+    if (Buffer.byteLength(data) > limit) throw Error('单帧不能超过 64 KiB')
+    if (!socket.writable || socket.writableLength > 16 * limit) throw Error('直连暂时不可写')
+    socket.write(data)
+  }
 }
 
 // Only request size is capped. A response may contain an entire inbox, so let

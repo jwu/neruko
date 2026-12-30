@@ -7,12 +7,13 @@ function invalid(message) {
   throw Object.assign(Error(message), { code: 'invalid_input' })
 }
 
-export function runtime(dir, { preview } = {}) {
+export function runtime(dir, { preview, link } = {}) {
   const box = inbox(dir)
-  const execute = operations(dir, box, { preview })
+  const execute = operations(dir, box, { preview, link })
+  const discover = preview ? undefined : address => execute('discover', address ? { address } : {})
   let opening
   function agent() {
-    opening ??= import('../agent.js').then(m => m.openAgent(dir, box)).catch(() => {
+    opening ??= import('../agent.js').then(m => m.openAgent(dir, box, discover)).catch(() => {
       opening = undefined
       throw Object.assign(Error('无法打开对话，请检查模型配置和数据目录'), { code: 'agent_unavailable' })
     })
@@ -74,6 +75,12 @@ export function runtime(dir, { preview } = {}) {
   return {
     call,
     start,
+    agentReport({ address, project, cwd, id, message }) {
+      const target = box.registry.get(project)
+      if (target.address !== address || target.machine !== 'local' || target.cwd !== cwd)
+        throw Error('项目已重新绑定')
+      box.report(project, 'info', `[直连 ${id}] ${message}`)
+    },
     afterReply(method) {
       if (!listeners.size || !['report', 'reply', 'emit', 'tick'].includes(method)) return
       // Never turn a successful operation into a failed receipt. The clock retries.

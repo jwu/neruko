@@ -39,7 +39,7 @@ function external(dir, method, params) {
 }
 
 // The socket layer authenticates the local user. No caller-supplied permissions.
-export function operations(dir, box) {
+export function operations(dir, box, { preview = false } = {}) {
   const starts = new Map()
   async function start(params) {
     const { project } = params
@@ -51,7 +51,11 @@ export function operations(dir, box) {
     }
   }
   const handlers = new Map(Object.entries({
-    self: [[], () => box.registry.self(root)],
+    self: [[], () => {
+      const cwd = process.env.NERUKO_DEV_ROOT || root
+      if (!isAbsolute(cwd)) throw invalid('NERUKO_DEV_ROOT 必须是绝对路径')
+      return box.registry.self(cwd)
+    }],
     projects: [[], box.registry.list],
     discover: [[], () => external(dir, 'discover', {})],
     register: [['project', 'machine', 'cwd'], p => box.registry.register(p.project, p.machine, p.cwd)],
@@ -81,6 +85,8 @@ export function operations(dir, box) {
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   return async (method, params = {}) => {
+    if (preview && ['self', 'register', 'adopt', 'discover', 'start', 'send'].includes(method))
+      throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
     if (!handlers.has(method)) throw new OperationError('forbidden', '不允许该操作')
     const [keys, run] = handlers.get(method)
     if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).some(k => !keys.includes(k)))

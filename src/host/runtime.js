@@ -7,9 +7,9 @@ function invalid(message) {
   throw Object.assign(Error(message), { code: 'invalid_input' })
 }
 
-export function runtime(dir) {
+export function runtime(dir, { preview } = {}) {
   const box = inbox(dir)
-  const execute = operations(dir, box)
+  const execute = operations(dir, box, { preview })
   let opening
   function agent() {
     opening ??= import('../agent.js').then(m => m.openAgent(dir, box)).catch(() => {
@@ -39,6 +39,7 @@ export function runtime(dir) {
   }, 1000)
 
   async function call(method, params, signal) {
+    if (method === 'previewInfo' && preview) return { pid: process.pid, preview }
     // A standalone tick must return the IDs it creates, including overdue ones.
     if (method === 'tick') started = true
     if (!started) start(false)

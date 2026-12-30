@@ -16,6 +16,7 @@
 | 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
 | 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |
 | 订阅、事件、收件箱与提醒 | [事件与时间](specs/events.md) | [验证](workflows/verify.md) |
+| 更新或回退本机 Host | [权限与数据](specs/authorization.md) | [部署流程](workflows/deploy.md) |
 | Neruko 向自己的研发 Lead 提需求 | [权限与数据](specs/authorization.md) | [自用演练](workflows/dogfood.md) |
 
 完整入口见 [specs](specs/README.md) 与 [workflows](workflows/README.md)。改骨架后运行 `just check-index`，交付前运行 `just check`。没有 just 时用 `npm test`。

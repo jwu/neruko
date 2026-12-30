@@ -60,7 +60,7 @@ async function terminal(t, initial = {}, dir = temp(t), options = {}) {
     fail = resolve
     return { closed: promise, stop() { stopped++; resolve() } }
   })
-  const done = runTerminal(session || client, 'chat', [], () => terminalTheme(dir))
+  const done = runTerminal(session || client, 'chat', [], () => terminalTheme(dir), options.preview)
   t.after(async () => {
     input.end()
     await done.catch(() => {})
@@ -99,6 +99,34 @@ for (const [mode, rows] of [['逐行', undefined], ['全屏', 16]]) {
     await term.done
     assert.deepEqual(term.calls, [])
     assert.equal(term.stopped(), 1)
+  })
+}
+
+test('普通终端忽略环境变量注入的预览标志', async t => {
+  const previous = process.env.NERUKO_PREVIEW
+  process.env.NERUKO_PREVIEW = 'live abcdef12'
+  t.after(() => {
+    if (previous === undefined) delete process.env.NERUKO_PREVIEW
+    else process.env.NERUKO_PREVIEW = previous
+  })
+  const term = await terminal(t)
+  assert.doesNotMatch(term.output(), /PREVIEW/)
+})
+
+for (const piped of [false, true]) {
+  test(`${piped ? '管道' : '逐行'}预览开屏标明模式和版本`, async t => {
+    const preview = 'demo abcdef12'
+    if (!piped) {
+      const term = await terminal(t, {}, temp(t), { TERM: 'dumb', preview })
+      assert.match(term.output(), /^PREVIEW demo abcdef12\n/)
+      return
+    }
+    const input = new PassThrough()
+    t.mock.getter(process, 'stdin', () => input)
+    const logs = t.mock.method(console, 'log', () => {})
+    input.end('/quit\n')
+    await runTerminal({ call: async () => [] }, 'chat', [], undefined, preview)
+    assert.match(logs.mock.calls[0].arguments[0], /^PREVIEW demo abcdef12/)
   })
 }
 

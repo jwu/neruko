@@ -221,7 +221,7 @@ const idleFrames = [
   [600, '（-_-）', ' .'],
 ]
 
-export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
+export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, banner = '') {
   const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
   const scroll = transcriptScroll()
@@ -317,7 +317,21 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
   }
 
   function viewport(columns, height) {
-    const input = draft(rl, columns, height, paint)
+    // Keep the preview label outside both scrollback and the status divider.
+    const labels = []
+    if (banner) {
+      for (const word of banner.split(' ')) {
+        const last = labels.length - 1
+        if (last >= 0 && labels[last].length + word.length + 1 <= columns) labels[last] += ' ' + word
+        else if (labels.length < height - 1) labels.push(word.slice(0, columns))
+        else break
+      }
+    }
+    const input = draft(rl, columns, height - labels.length, paint)
+    if (labels.length) {
+      input.lines.unshift(...labels.map(line => paint('warning', line)))
+      input.row += labels.length
+    }
     const available = Math.max(0, height - input.lines.length - 1)
     const perched = characters && columns >= 36 && available >= 8
     const status = activity(view, columns, perched)
@@ -410,11 +424,12 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}) {
       }
     } else image = picture.remove()
     if (width(rule) > ruleSpace) {
-      while (items.length > 1 && width(items.join(' · ')) > ruleSpace) items.pop()
-      rule = items.join(' · ')
+      const separator = banner ? ' ' : ' · '
+      while (items.length > 1 && width(items.join(separator)) > ruleSpace) items.pop()
+      rule = items.join(separator)
       if (width(rule) > ruleSpace) rule = fitLine(!recovery && loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
     }
-    if (height > 1) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
+    if (height > input.lines.length) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
     let frame = ''

@@ -67,7 +67,7 @@ function servePeer(socket, host, lifecycle) {
 
 // The SQLite write transaction also excludes older CLI writers. Only its owner
 // may remove a stale socket left by a crash.
-export async function runHost(dir, { temporary = false, ready } = {}) {
+export async function runHost(dir, { temporary = false, ready, preview } = {}) {
   // Pin all lazy opens (agent and project workers included) to the locked home.
   dir = realpathSync(dir)
   const path = endpoint(dir)
@@ -120,7 +120,7 @@ export async function runHost(dir, { temporary = false, ready } = {}) {
       throw error
     }
     if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) unlinkSync(path)
-    host = runtime(dir)
+    host = runtime(dir, { preview })
     if (!temporary) host.start(true)
     server.listen(path)
     await once(server, 'listening')

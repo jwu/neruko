@@ -32,6 +32,43 @@ test('白名单与参数校验在访问项目、执行命令或写入前生效',
   assert.deepEqual(await call('recent'), [])
 })
 
+test('普通 Host 忽略环境变量注入的预览标志', async t => {
+  const previous = process.env.NERUKO_PREVIEW
+  process.env.NERUKO_PREVIEW = 'demo abcdef12'
+  t.after(() => {
+    if (previous === undefined) delete process.env.NERUKO_PREVIEW
+    else process.env.NERUKO_PREVIEW = previous
+  })
+  const { call } = fixture(t)
+  await call('register', registration)
+  assert.equal((await call('projects'))[0].name, project)
+})
+
+test('预览禁止真实项目操作，模拟列表、待决和提醒仍可用', async t => {
+  const { dir, call } = fixture(t)
+  await call('register', registration)
+  const projects = await call('projects')
+  const path = process.env.PATH
+  t.after(() => { process.env.PATH = path })
+  process.env.PATH = dir
+  writeFileSync(join(dir, 'hc'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(__dirname + '/called', '')`, { mode: 0o700 })
+  const box = inbox(dir)
+  t.after(() => box.close())
+  const preview = operations(dir, box, { preview: true })
+  for (const [method, params] of [
+    ['self'], ['register', { ...registration, cwd: '/other' }], ['discover'],
+    ['adopt', { project, address: 't1' }], ['start', { project }], ['send', { project, text: '禁止投递' }],
+  ]) await assert.rejects(preview(method, params), { code: 'forbidden', message: /预览/ })
+  assert.ok(!existsSync(join(dir, 'called')))
+  assert.deepEqual(await preview('projects'), projects)
+  const id = await preview('report', { lead: project, kind: 'ask', body: '确认' })
+  assert.equal((await preview('pending'))[0].id, id)
+  await preview('reply', { id, body: '同意' })
+  assert.equal((await preview('recent'))[0].reply, '同意')
+  await preview('at', { project, iso: '2020-01-01', body: '提醒' })
+  assert.equal((await preview('tick')).length, 1)
+})
+
 test('首次回复、事件去重和定时器兼容原数据库', async t => {
   const { dir, call } = fixture(t)
   assert.equal((await call('self')).name, 'neruko-dev')

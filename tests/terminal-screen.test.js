@@ -34,13 +34,14 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   const conversation = subscription({ entries, before: history && '30', ...initial })
   const inbox = subscription([])
   const calls = []
+  const { preview, ...theme } = options
   const done = runTerminal({
     history,
     watchConversation: async () => conversation,
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
     async call(method) { calls.push(method) },
-  }, 'chat', [], () => ({ bubbles, ...options }))
+  }, 'chat', [], () => ({ bubbles, ...theme }), preview)
   t.after(async () => {
     input.end()
     conversation.disconnect()
@@ -63,6 +64,28 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   await setImmediate()
   return { conversation, inbox, input, output, calls, done, screen, cursor, text: () => text }
 }
+
+test('全屏预览标志固定，缩窄、翻页与离线保留待决和草稿', async t => {
+  const entries = numbered(1, 80)
+  const term = await terminal(t, entries, undefined, { preview: 'live abcdef12' })
+  assert.ok((await term.screen()).includes('PREVIEW live abcdef12'))
+  Object.assign(term.output, { columns: 32, rows: 12 })
+  term.output.emit('resize')
+  term.inbox.push([{ id: 1 }])
+  term.input.write('草稿\x1b[5~')
+  const rows = await term.screen()
+  assert.ok(rows.includes('PREVIEW live abcdef12'))
+  assert.match(rows.join('\n'), /Ctrl\+End.*待决 1/)
+  term.conversation.push({ entries, offline: true })
+  const offline = await term.screen()
+  assert.ok(offline.includes('PREVIEW live abcdef12'))
+  assert.match(offline.join('\n'), /离线.*Ctrl\+End.*待决 1/)
+  assert.equal(offline.at(-1), '> 草稿')
+  assert.deepEqual(term.cursor(), [12, 7])
+  term.output.columns = 16
+  term.output.emit('resize')
+  assert.match((await term.screen()).join('\n'), /PREVIEW\s+live\s+abcdef12/)
+})
 
 test('全屏用户消息靠右，Neruko 靠左，缩放后草稿留在末行', async t => {
   const term = await terminal(t, [

@@ -38,10 +38,15 @@ async function open(host, command) {
 
 async function main() {
   process.umask(0o077)
+  const [command = 'chat', ...args] = process.argv.slice(2)
+  if (command === 'preview') {
+    if (args.length) throw Error('用法 neruko preview')
+    const { preview } = await import('../scripts/preview.js')
+    return preview(['chat'])
+  }
   const dir = process.env.NERUKO_HOME ?? defaultHome
   if (!dir.trim()) throw Error('NERUKO_HOME 不能为空')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const [command = 'chat', ...args] = process.argv.slice(2)
   if (command === 'host') {
     const { runHost } = await import('./host/server.js')
     return runHost(dir, { ready: () => console.log(`Neruko Host 已启动（PID ${process.pid}）`) })

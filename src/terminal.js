@@ -207,7 +207,7 @@ function handleInterrupts(rl) {
   })
 }
 
-async function chat(client, getTheme) {
+async function chat(client, getTheme, preview) {
   let conversation, inbox, rl, input
   try {
     if (process.stdin.isTTY) {
@@ -222,6 +222,7 @@ async function chat(client, getTheme) {
     const theme = conversation && process.stdout.isTTY ? getTheme?.() : undefined
     const paint = theme?.paint ?? ((_, text) => text)
     const full = conversation && process.stdout.isTTY && process.stdout.rows && process.stdout.columns && process.env.TERM !== 'dumb'
+    const banner = preview ? `PREVIEW ${preview.replace(/[^a-zA-Z0-9 ._-]/g, '')}` : ''
     const header = count => opening(count, theme, paint)
     let print
     if (full) {
@@ -230,8 +231,9 @@ async function chat(client, getTheme) {
       if (client.history && conversation.value.before !== undefined) {
         conversation = timeline(conversation, client.history)
       }
-      print = chatScreen(rl, conversation, inbox, paint, header, theme)
+      print = chatScreen(rl, conversation, inbox, paint, header, theme, banner)
     } else {
+      if (banner) console.log(paint('warning', banner))
       console.log(header(pending.length))
       // Keep drafts out of redirected output, even during a prompt refresh.
       const redirected = 'current' in client && !process.stdout.isTTY
@@ -256,9 +258,9 @@ async function chat(client, getTheme) {
   }
 }
 
-export async function runTerminal(client, command = 'chat', args = [], getTheme) {
+export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '') {
   switch (command) {
-    case 'chat': return chat(client, getTheme)
+    case 'chat': return chat(client, getTheme, preview)
     case 'report': return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(2).join(' ') }))
     case 'replies': return show(await client.call('replies', { lead: args[0] }))
     default: return execute(client, command, args)

@@ -12,6 +12,7 @@
 | 对话、模型工具、CLI | `node --test tests/neruko.test.js` | 重开保留上下文，跨目录启动仍定位仓根，简报不夹带普通回报 |
 | 对话订阅与恢复 | `node --test tests/conversation.test.js` | [可见历史窗口](../specs/conversation.md#提交与观察)、排队、去重、中止和工具输出隔离符合预期 |
 | 交互终端 | `node --test tests/terminal.test.js tests/terminal-screen.test.js` | 全屏模式检查左右布局、固定输入行、缩放、草稿和退出恢复。逐行模式按窗口去重，显示排队与待决变化，同一次失败只提示一次。断线后检查[离线编辑和重连](../specs/terminal.md#断线恢复)，退出不触发共享中止 |
+| 按需预览 | `node --test tests/preview*.test.js` | 默认演示不请求真实模型。未启动时不回落到个人对话，重开保留已处理项，重置仅归档选定模式。另用终端和操作测试核对标识与项目限制 |
 | 本机订阅恢复 | `node --test tests/client.test.js tests/host.test.js` | 按[恢复本机订阅](../specs/layout.md#恢复本机订阅)核对丢回执、旧连接迟到响应和取消等待。另一端回复旧待决项后，恢复首帧应移除该项，保留编号更大的待决项，并显示断线期间完成的回答 |
 | Host 操作 | `node --test tests/operations.test.js` | 无效参数在写入前被拒绝，模拟 `hc` 阻塞时仍能读取待决列表，同一项目重复启动时复查绑定 |
 | 本机连接与共享服务 | `node --test tests/host.test.js` | 按[生命周期](../specs/layout.md#生命周期与多端一致性)核对并发接入、断开后继续回答、跨进程待决刷新、重启恢复和临时 Host 退出 |

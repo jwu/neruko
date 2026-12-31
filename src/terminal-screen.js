@@ -3,9 +3,9 @@ import { textSelection, overlayText, plain } from './terminal-selection.ts'
 import { copyText } from './terminal-clipboard.ts'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
 import { layoutAnswer } from './terminal-highlight.js'
-import { guardDecisionKeys } from './terminal-input.js'
+import { guardDecisionKeys, copyShortcuts } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
-import { watchBriefs, reconcileBriefs, anchorBriefs, briefAlert } from './terminal-notifications.js'
+import { watchTaskBlocks, reconcileBriefs, anchorBriefs, briefAlert } from './terminal-notifications.js'
 import { transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -75,6 +75,28 @@ function wrap(text, columns) {
     lines.push(row)
   }
   return lines
+}
+
+// Prefer intact shortcuts and identifiers in briefs. Keep every original
+// character in the fragments so copying across a soft wrap adds no space.
+function wrapBrief(text, columns) {
+  const lines = []
+  let line = '', used = 0
+  for (const token of text.split(/([A-Za-z0-9]+(?:[+./-][A-Za-z0-9]+)*)/)) {
+    const parts = /^[A-Za-z0-9]/.test(token) && width(token) <= columns
+      ? [token] : Array.from(graphemes.segment(token), item => item.segment)
+    for (const part of parts) {
+      const cells = width(part)
+      if (line && used + cells > columns) {
+        lines.push(line)
+        line = ''
+        used = 0
+      }
+      line += part
+      used += cells
+    }
+  }
+  return [...lines, line]
 }
 
 export const defaultBubbles = { user: 'rounded', neruko: 'plain', namePosition: 'inline' }
@@ -298,6 +320,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const output = process.stdout
   const scroll = transcriptScroll()
   const selection = textSelection()
+  const shortcuts = copyShortcuts()
   let copyPress, copyVisible = false
   let historyContent = [], copyRow, copyTimer, copyStatus = '', copying = false, stopColors
   // Capture each release before another drag can replace the selection.
@@ -347,15 +370,21 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let replyRow = 0, lift, step = 0, submitted = false
 
   let briefs, deliveryError, sending = false, restoringDraft = false
+  function copyKey(sequence) {
+    if (!selection.text || selection.layer !== decision?.layer || !shortcuts.accept(sequence)) return false
+    copyPress = undefined
+    void copy()
+    // A keyboard copy during a drag completes this gesture. Its trailing
+    // mouse release must not enqueue a second write.
+    if (selection.dragging) selection.clear()
+    return true
+  }
+
   // A retry only stages editable text. It must be visible before Enter can send it.
   function retryKey(_, key) {
     if (rl.input.isPasting?.() || rl.input.restoring) return
     const sequence = key.sequence
-    if (!selection.dragging && selection.layer === decision?.layer && selection.text && (sequence === '\x18' || sequence === '\x1b[120;5u')) {
-      Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
-      void copy()
-      return
-    }
+    if (!sequence) return
     if (decision?.busy) return
     copyPress = undefined
     selection.clear()
@@ -473,14 +502,24 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       for (const line of lines) rows.push(line)
     }
     function appendNotices(after) {
+      let previousTask = false
       for (const notice of notices) {
         if (notice.after !== after) continue
+        const task = !!(notice.taskKey || notice.taskBrief)
+        if (task && previousTask) {
+          historyContent[rows.length] = [{ left: 0, text: '' }]
+          rows.push('')
+        }
+        previousTask = task
         if (notice.notification) positions.set(notice.notification, rows.length)
+        let title = task
         for (const paragraph of clean(notice.text).split('\n')) {
-          wrap(paragraph, columns).forEach((text, i) => {
+          const lines = task ? wrapBrief(paragraph, columns) : wrap(paragraph, columns)
+          lines.forEach((text, i) => {
             historyContent[rows.length] = [{ left: 0, text, continuation: i > 0 }]
-            rows.push(text)
+            rows.push(title ? paint('info', text) : text)
           })
+          title = false
         }
       }
     }
@@ -565,6 +604,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         if (notices.some(item => item.notification === id)) continue
         notice(text, false)
         notices.at(-1).notification = id
+        notices.at(-1).taskBrief = true
       }
     }
     if (dirty) rebuild(columns - Number(scrollbar && columns > 1))
@@ -683,9 +723,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       let label = ''
       if ((selection.dragging ? copyVisible : selection.text) && columns >= 4) {
         copyRow = lines.length + 1
-        label = columns >= 17 ? '[ Copy ] Ctrl+X ' : columns >= 8 ? '[ Copy ]' : 'Copy'
+        const hint = shortcuts.hint
+        const showHint = hint && columns >= 10 + width(hint)
+        label = showHint ? `[ Copy ] ${hint} ` : columns >= 8 ? '[ Copy ]' : 'Copy'
         selectable[lines.length] = [{ left: columns >= 8 ? 2 : 0, text: 'Copy' }]
-        if (columns >= 17) selectable[lines.length].push({ left: 9, text: 'Ctrl+X' })
+        if (showHint) selectable[lines.length].push({ left: 9, text: hint })
       }
       lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
     }
@@ -898,7 +940,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     process.off('SIGTERM', terminate)
     process.off('SIGHUP', terminate)
     if (mouse) output.write('\x1b[?1006l\x1b[?1002l\x1b[?1000l')
-    if (decision && !switching) output.write('\x1b[?2004l')
+    if (!switching) output.write('\x1b[?2004l')
     output.write('\x1b[?25h\x1b[<u\x1b[?1049l')
   }
   // Push disambiguation only in the alternate screen, then pop it on exit.
@@ -914,14 +956,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     output.write(graphicsQuery)
   }
   rl.input.prependListener('keypress', retryKey)
-  if (decision) {
-    output.write('\x1b[?2004h')
-    guardDecisionKeys(rl, decision, draftBreak, () => {
-      if (selection.dragging || !selection.text || selection.layer !== decision.layer) return false
-      void copy()
-      return true
-    })
-  }
+  output.write('\x1b[?2004h')
+  rl.input.copyTarget = () => JSON.stringify([decision?.layer, selection.text])
+  guardDecisionKeys(rl, decision, draftBreak, copyKey)
   rl.on('line', submit)
   rl.input.on('keypress', keypress)
   rl.input.on('scroll', navigate)
@@ -972,7 +1009,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     pending = items.length
     invalidate()
   })
-  watchBriefs(client, rl, (lines, rows, acknowledge, snapshot) => {
+  watchTaskBlocks(client, rl, (lines, rows, acknowledge, snapshot) => {
     if (snapshot.length || notices.some(item => item.taskKey)) {
       reconcileBriefs(notices, snapshot, view.entries.at(-1)?.id)
       dirty = true

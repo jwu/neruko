@@ -19,7 +19,7 @@ const driver = `
 import fcntl, os, pty, select, struct, subprocess, sys, termios
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
-if 'COPY_TEST' in os.environ: os.environ['PATH'] = os.environ['HOME']
+os.environ['PATH'] = os.environ['HOME']
 child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 while True:
@@ -30,7 +30,7 @@ while True:
         os.write(master if fd == 0 else 1, data)
 `
 
-async function fixture(t, mode, columns = 80, settings) {
+async function fixture(t, mode, columns = 80, settings, platform = process.platform) {
   const home = realpathSync(mkdtempSync('/tmp/neruko-pty-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const base = join(home, '.local/share/neruko'), data = join(home, 'data')
@@ -48,6 +48,7 @@ async function fixture(t, mode, columns = 80, settings) {
   // Record actual IPC children, including a candidate that fails before opening its socket.
   writeFileSync(join(home, 'probe.cjs'), `
     if (process.send) {
+      Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} })
       const { basename, dirname } = require('node:path')
       const commit = basename(dirname(process.argv[1]))
       require('node:fs').appendFileSync(process.env.HOME + '/starts', commit + ' ' + process.pid + '\\n')
@@ -86,10 +87,10 @@ async function fixture(t, mode, columns = 80, settings) {
   t.after(() => server.close())
   if (clipboard) {
     writeFileSync(join(home, 'copies'), '')
-    for (const tool of ['pbcopy', 'wl-copy']) {
+    for (const tool of ['pbcopy', 'wl-copy', 'clip']) {
       writeFileSync(join(home, tool), `#!${process.execPath}
         const fs = require('node:fs')
-        fs.appendFileSync(process.env.HOME + '/copies', JSON.stringify(fs.readFileSync(0, 'utf8')) + '\\n')
+        fs.appendFileSync(process.env.HOME + '/copies', JSON.stringify(fs.readFileSync(0, '${tool === 'clip' ? 'utf16le' : 'utf8'}')) + '\\n')
       `, { mode: 0o700 })
     }
   }
@@ -97,7 +98,7 @@ async function fixture(t, mode, columns = 80, settings) {
     cwd: join(base, 'current'), detached: true,
     env: { PATH: process.env.PATH, HOME: home, NERUKO_HOME: data, TERM: 'xterm-256color',
       NERUKO_MODELS: join(home, 'models.json'),
-      ...(clipboard && { COPY_TEST: '1', WAYLAND_DISPLAY: 'fake' }),
+      ...(clipboard && { WAYLAND_DISPLAY: 'fake' }),
       ...(mode === 'selection' && { SSH_TTY: 'test', COLORTERM: 'truecolor' }),
       NODE_OPTIONS: `--require=${home}/probe.cjs` },
   })
@@ -116,7 +117,7 @@ async function fixture(t, mode, columns = 80, settings) {
     }
     assert.fail(`Missing ${text}, RPC ${calls}, output ${plain(output).slice(-1500)}`)
   }
-  await wait(clipboard ? '0 Agents' : 'Host aaaaaaa · TUI aaaaaaa')
+  await wait(clipboard || columns === 40 ? '0 Agents' : 'Host aaaaaaa · TUI aaaaaaa')
   return {
     copies: () => readFileSync(join(home, 'copies'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)),
     publish: state => publish(state), notify: item => notify(item),
@@ -130,11 +131,11 @@ async function fixture(t, mode, columns = 80, settings) {
       commit = next
       peer.close()
     },
-    async quit() {
-      proc.stdin.write('/quit\r')
+    async quit(keys = '/quit\r') {
+      proc.stdin.write(keys)
       assert.deepEqual(await exit, [0, null])
       assert.equal(calls.filter(method => method === 'attach').length, 1)
-      assert.deepEqual(calls.filter(method => ['decideAction', 'submit', 'send', 'terminalAction'].includes(method)), [])
+      assert.deepEqual(calls.filter(method => ['decideAction', 'submit', 'send', 'terminalAction', 'abortConversation'].includes(method)), [])
       assert.ok(output.includes('\x1b[?1049l'))
     },
   }
@@ -165,6 +166,7 @@ function selectionDriver(t, tty) {
   const mouse = (code, [x, y], end = 'M') => '\x1b[<' + code + ';' + x + ';' + y + end
   const begin = (from, to) => mouse(0, from) + mouse(32, to)
   const release = point => mouse(0, point, 'm')
+  const click = point => mouse(0, point) + release(point)
   const expected = []
   async function check(keys, text) {
     tty.send(keys)
@@ -182,7 +184,7 @@ function selectionDriver(t, tty) {
     assert.deepEqual(tty.copies(), expected)
     assert.ok(!tty.screen().includes('\x1b]52;'))
   }
-  return { locate, mouse, begin, release, check, drag, finish }
+  return { locate, mouse, begin, release, click, check, drag, finish }
 }
 
 const mixed = [{ id: 1, role: 'user', text: '输入文字' }, { id: 2, role: 'assistant',
@@ -227,8 +229,8 @@ for (const columns of [40, 80]) {
     await finish()
   })
 
-  test('TUI-12 ' + columns + ' 列底栏、版本、Copy、Ctrl+X 和右上角通知', { timeout: 20000 }, async t => {
-    const tty = await fixture(t, 'regions', columns)
+  test('TUI-12 TUI-13 ' + columns + ' 列 Linux 底栏、版本、Copy、隐藏 Ctrl+X 和右上角通知', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, undefined, 'linux')
     const { locate, mouse, release, check, drag, finish } = selectionDriver(t, tty)
     tty.send('草稿\x1b[D')
     await tty.wait('草稿')
@@ -245,7 +247,8 @@ for (const columns of [40, 80]) {
     const button = locate('Copy ]')
     await check(mouse(0, button) + release(button), '草稿')
     await drag(button, locate('Copy', true), 'Copy')
-    await drag(locate('Ctrl+X'), locate('Ctrl+X', true), 'Ctrl+X')
+    assert.doesNotMatch(plain(tty.screen()), /Ctrl\+X/)
+    await drag(locate('Ctrl+C'), locate('Ctrl+C', true), 'Ctrl+C')
     tty.send(release(button) + mouse(0, [3, 22]) + release([3, 22]))
     await finish()
   })
@@ -279,9 +282,9 @@ for (const columns of [40, 80]) {
     await finish()
   })
 
-  test('TUI-12 ' + columns + ' 列确认弹窗只选本层，拖过按钮不提交', { timeout: 20000 }, async t => {
-    const tty = await fixture(t, 'regions', columns)
-    const { locate, begin, release, check, drag, finish } = selectionDriver(t, tty)
+  test('TUI-12 TUI-14 ' + columns + ' 列确认弹窗只选本层，有选区复制，无选区收起', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, undefined, 'darwin')
+    const { locate, begin, release, click, check, drag, finish } = selectionDriver(t, tty)
     tty.send('草稿\x1b[D')
     await tty.wait('草稿')
     tty.publish({ entries: mixed })
@@ -293,11 +296,65 @@ for (const columns of [40, 80]) {
     await drag(locate('操作确认'), locate('操作确认', true), '操作确认')
     await drag(locate('请确认'), locate('请确认', true), '请确认')
     await drag(locate('[ 确认 Enter ]'), locate('[ 取消 Esc ]', true), '确认 Enter 取消 Esc')
-    await check('\x18', '确认 Enter 取消 Esc')
+    for (const key of ['\x03', '\x1b[99;5u', '\x1b[99;9u', '\x18'])
+      await check(key, '确认 Enter 取消 Esc')
     assert.ok(locate('操作确认'))
-    tty.send('\x03')
+    tty.send(click([1, 1]) + '\x03')
     await tty.wait('Ctrl+G', () => screenRows(tty).map(plain).join('\n'))
     await finish()
+  })
+
+  test('TUI-13 ' + columns + ' 列 macOS 收到 Cmd+C 后才显示提示，聊天、草稿、跨区逐次复制', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, undefined, 'darwin')
+    const { locate, drag, check, click, finish } = selectionDriver(t, tty)
+    const bar = () => plain(screenRows(tty)[22])
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    tty.publish({ entries: mixed })
+    await tty.wait('尾行')
+    await drag(locate('尾行'), locate('尾行', true), '尾行')
+    assert.match(bar(), /^\[ Copy \] *─+$/)
+    await check('\x03', '尾行')
+    await tty.wait('Ctrl+C', bar)
+    await check('\x1b[99;5u', '尾行')
+    await check('\x1b[99;9u', '尾行')
+    await tty.wait('Cmd+C', bar)
+    await drag(locate('草稿'), locate('草稿', true), '草稿')
+    assert.match(bar(), /^\[ Copy \] Cmd\+C/)
+    await check('\x1b[99;9u', '草稿')
+    await drag(locate('尾行'), locate('稿', true), '尾行\n草稿')
+    for (const key of ['\x03', '\x1b[99;5u', '\x1b[99;9u', click(locate('Copy ]'))])
+      await check(key, '尾行\n草稿')
+    assert.doesNotMatch(plain(tty.screen()), /Ctrl\+X/)
+    await finish()
+  })
+
+  test('TUI-15 ' + columns + ' 列 Windows 回答中复制保留草稿，无选区 Ctrl+C 清空并连按退出', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, undefined, 'win32')
+    const { locate, drag, check, click } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    tty.publish({ running: true, partial: '流式正文' })
+    await tty.wait('流式正文')
+    await drag(locate('流式正文'), locate('流式正文', true), '流式正文')
+    assert.match(plain(screenRows(tty)[22]), /^\[ Copy \] Ctrl\+C/)
+    await tty.wait('Copied!', () => screenRows(tty)[0])
+    await t.waitFor(() => assert.doesNotMatch(screenRows(tty)[0], /Copied!/), { timeout: 2500 })
+    await check('\x03', '流式正文')
+    await t.waitFor(() => assert.match(screenRows(tty)[0], /Copied!/))
+    assert.deepEqual(locate('Copied!'), [columns - 7, 1])
+    await check('\x1b[99;5u', '流式正文')
+    assert.ok(locate('正在回答'))
+    tty.send(click([1, 1]) + '原')
+    await tty.wait('草原稿')
+    const interrupt = columns === 40 ? '\x03' : '\x1b[99;5u'
+    tty.send(interrupt)
+    await t.waitFor(() => assert.equal(plain(screenRows(tty)[21]).trim(), '>'))
+    tty.send('再次输入')
+    await tty.wait('再次输入')
+    await tty.quit(interrupt.repeat(2))
+    assert.deepEqual(tty.copies(), Array(3).fill('流式正文'))
+    assert.ok(!tty.screen().includes('\x1b]52;'))
   })
 
   test('TUI-09 ' + columns + ' 列 PTY 聊天和草稿拖选后右上角闪现一秒，原位恢复', { timeout: 15000 }, async t => {
@@ -335,8 +392,9 @@ for (const columns of [40, 80]) {
   })
 }
 
-test('TUI-06 全屏 PTY 拖选、Copy 和热切换主题，保持草稿与弹窗隔离', { timeout: 15000 }, async t => {
-  const tty = await fixture(t, 'selection')
+for (const columns of [40, 80]) test('TUI-06 TUI-15 ' + columns + ' 列 SSH 初始仅显示 Copy，热切换主题，保持草稿与弹窗隔离', { timeout: 15000 }, async t => {
+  const tty = await fixture(t, 'selection', columns, undefined, 'linux')
+  const { locate, begin, release, click } = selectionDriver(t, tty)
   async function raw(token) {
     for (let i = 0; i < 120; i++) {
       if (tty.screen().includes(token)) return
@@ -353,6 +411,7 @@ test('TUI-06 全屏 PTY 拖选、Copy 和热切换主题，保持草稿与弹窗
   await raw('\x1b[7m\x1b[38;2;18;52;86m稿')
   tty.send('\x1b[<0;3;21M\x1b[<32;6;22M\x1b[<0;6;22m')
   await tty.wait('Copy')
+  assert.match(plain(screenRows(tty)[22]), /^\[ Copy \] *─+$/)
   tty.send('\x1b[<0;3;23M\x1b[<0;3;23m')
   await raw(osc('甲乙\n草稿'))
   const frame = tty.screen().replace(/\x1b\[[\d;]*m/g, '')
@@ -360,13 +419,23 @@ test('TUI-06 全屏 PTY 拖选、Copy 和热切换主题，保持草稿与弹窗
   assert.ok(row)
   tty.send('\x1b[<0;9;' + row + 'M\x1b[<32;14;' + row + 'M\x1b[<0;14;' + row + 'm\x18')
   await raw(osc('历史80'))
+  const bar = () => plain(screenRows(tty)[22])
+  tty.send('\x03')
+  await tty.wait('Ctrl+C', bar)
+  tty.send('\x1b[99;9u')
+  await t.waitFor(() => assert.equal(tty.screen().split(osc('历史80')).length, 5))
+  assert.match(bar(), /^\[ Copy \] Ctrl\+C *─+$/)
   tty.offer()
   await tty.wait('操作确认')
-  tty.send('\x18\x03')
-  await delay(100)
-  assert.equal(tty.screen().split('\x1b]52;c;').length, 5)
+  const end = locate('请确认', true)
+  tty.send(begin(locate('请确认'), end) + release(end))
+  await raw(osc('请确认'))
+  assert.doesNotMatch(plain(tty.screen()), /Cmd\+C/)
+  tty.send(click([1, 1]) + '\x18\x03')
+  await tty.wait('Ctrl+G', () => screenRows(tty).map(plain).join('\n'))
+  assert.equal(tty.screen().split('\x1b]52;c;').length, 8)
   assert.equal(tty.screen().split(osc('甲乙\n草稿')).length, 3)
-  assert.equal(tty.screen().split(osc('历史80')).length, 3)
+  assert.equal(tty.screen().split(osc('历史80')).length, 5)
   assert.ok(!tty.screen().includes('Copied!'))
   tty.send('原')
   await tty.wait('草原稿')

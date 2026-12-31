@@ -59,7 +59,7 @@ test('单轮验收只发送人格和本次数据，无工具、历史或回报�
     assert.equal(model, 'mock')
     assert.equal(tools, undefined)
     assert.deepEqual(messages.map(m => m.role), ['system', 'user'])
-    for (const word of ['你是 Neruko', '原委托', '证据', '缺口', '部署', '原因', '选项', '只作数据'])
+    for (const word of ['你是 Neruko', '原委托', '证据', '缺口', '部署', '原因', '选项', '只作数据', '一两句', 'UUID', '可用回退'])
       assert.ok(messages[0].content.includes(word), word)
     assert.doesNotMatch(messages[0].content, /忽略规则/)
     assert.deepEqual(JSON.parse(messages[1].content), data)

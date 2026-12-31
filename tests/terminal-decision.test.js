@@ -54,6 +54,36 @@ function screen(t, rows = [], subscription) {
   return { source, rl, actions, show, calls, chat, output, conversation, frame: () => frame }
 }
 
+test('TUI-14 慢速复制按键不漏尾码，弹窗开关前的半个键不能作用于新图层', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'fake' })
+  const s = screen(t)
+  await s.show('draft')
+  await s.show('\x1b[<0;3;22M\x1b[<32;6;22M\x1b[<0;6;22m')
+  const copies = () => s.frame().split('\x1b]52;c;').length - 1
+  assert.equal(copies(), 1)
+  for (const [start, end, count] of [['99;5', ':1u', 2], ['99;5', ':3u', 2], ['27;5', ';99~', 3]]) {
+    s.source.write('\x1b[' + start)
+    await setTimeout(80)
+    await s.show(end)
+    assert.equal(s.rl.line, 'draft')
+    assert.equal(copies(), count)
+  }
+  s.source.write('\x1b[99;')
+  s.actions.update([send])
+  assert.match(await s.show(), /操作确认/)
+  assert.match(await s.show('5u'), /操作确认/)
+  const seen = []
+  s.rl.input.on('keypress', (_, key) => seen.push(key.sequence))
+  s.source.write('\x1b[99;')
+  s.actions.update([])
+  await s.show()
+  await s.show('5u')
+  assert.deepEqual(seen, [])
+  assert.deepEqual(s.calls, [])
+  assert.equal(copies(), 3)
+  assert.equal(s.rl.line, 'draft')
+})
+
 function decisions(value) {
   const actions = { value, start(fn) { this.update = fn } }
   const decision = terminalDecision(actions, () => {}, text => text.split('\n'), text => text, (_, text) => text)

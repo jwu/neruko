@@ -239,14 +239,21 @@ test('TUI-08 终端拒绝剪贴板写入时只提示失败，不改草稿', asyn
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
   const term = await terminal(t)
   const write = term.output.write.bind(term.output)
+  let attempts = 0
   term.output.write = data => {
-    if (data.startsWith('\x1b]52;')) throw Error('blocked')
+    if (data.startsWith('\x1b]52;')) {
+      attempts++
+      throw Error('blocked')
+    }
     return write(data)
   }
   term.input.write('原稿')
   await term.screen()
   drag(term, 3, 22, 6, 22)
   assert.equal((await term.screen()).at(-3), '> 原稿')
+  term.input.write('\x03')
+  assert.equal((await term.screen()).at(-3), '> 原稿')
+  assert.equal(attempts, 2)
   assert.match(term.rawRow(1), /\x1b\[1G\x1b\[7m 复制失败 /)
   assert.doesNotMatch(term.text(), /Copied!|已发送 OSC/)
 })
@@ -1713,6 +1720,47 @@ test('长中文草稿随光标横向移动，提交完整内容且只显示一�
   const message = history.filter(row => row.includes('正文') || row.includes('末') || row.includes('尾'))
   assert.ok(message.every(row => row.startsWith(' '.repeat(16) + '│ ') && row.endsWith(' │')))
   assert.equal(message.map(row => row.slice(18, -2).trimEnd()).join(''), text)
+})
+
+test('TUI-14 预览模式括号粘贴中的控制码不复制或清空草稿', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t, [], {}, { preview: 'test' })
+  term.input.write('draft')
+  await term.screen()
+  drag(term, 3, 22, 6, 22)
+  await term.screen()
+  term.input.write('\x1b[200~\x03\x1b[99;5u\x1b[99;9u\x1b[27;5;99~\x1b[201~')
+  assert.equal((await term.screen()).at(-3), '> draft')
+  assert.deepEqual(copies(term), ['draf'])
+})
+
+test('TUI-14 选区先于清空和退出处理，生成中连续复制不提交、不终止，松开不重复', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t, [], {}, {}, undefined, { running: true, partial: '回答中' })
+  term.input.write('前后\x1b[D')
+  const rows = await term.screen()
+  const cursor = term.cursor()
+  term.input.write('\x1b[<0;3;22M\x1b[<32;6;22M\x03\x1b[<0;6;22m')
+  await term.screen()
+  assert.deepEqual(copies(term), ['前后'])
+  drag(term, 3, 22, 6, 22)
+  await term.screen()
+  for (const key of ['\x03', '\x03', '\x1b[99;5u', '\x1b[99;9u', '\x1b[27;5;99~',
+      '\x1b[99;9:1u\x1b[99;9:2u\x1b[99;9:3u', '\x18']) {
+    const count = copies(term).length
+    term.input.write(key)
+    const next = await term.screen()
+    assert.equal(next.at(-3), rows.at(-3))
+    assert.doesNotMatch(next.at(-2), /Ctrl\+X/)
+    assert.deepEqual(copies(term), Array(count + 1).fill('前后'))
+    assert.deepEqual(term.cursor(), cursor)
+    assert.deepEqual(term.calls, [])
+  }
+  term.input.write('中')
+  assert.equal((await term.screen()).at(-3), '> 前中后')
+  term.input.write('\x03')
+  assert.equal((await term.screen()).at(-3), '> ')
+  assert.equal(term.input.isRaw, true)
 })
 
 test('空输入首次 Ctrl+C 不退出，超时或继续输入会重新计数', async t => {

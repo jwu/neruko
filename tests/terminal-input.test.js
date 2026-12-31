@@ -3,7 +3,35 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
-import { screenInput } from '../src/terminal-input.js'
+import { screenInput, copyShortcuts } from '../src/terminal-input.js'
+
+test('TUI-13 显示当前终端能用的复制键，隐藏兼容键，远程不推断客户端平台', () => {
+  for (const os of ['win32', 'linux']) {
+    const keys = copyShortcuts(os, {})
+    assert.equal(keys.hint, 'Ctrl+C')
+    assert.ok(keys.accept('\x1b[99;9u'))
+    assert.equal(keys.hint, 'Ctrl+C')
+  }
+  const mac = copyShortcuts('darwin', { TERM_PROGRAM: 'ghostty' })
+  assert.equal(mac.hint, '')
+  assert.ok(mac.accept('\x18'))
+  assert.equal(mac.hint, '')
+  assert.ok(mac.accept('\x03'))
+  assert.equal(mac.hint, 'Ctrl+C')
+  assert.ok(mac.accept('\x1b[99;9u'))
+  assert.equal(mac.hint, 'Cmd+C')
+  assert.ok(mac.accept('\x1b[99;5u'))
+  assert.equal(mac.hint, 'Cmd+C')
+  for (const key of ['SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) {
+    const remote = copyShortcuts('linux', { [key]: 'test' })
+    assert.equal(remote.hint, '')
+    assert.ok(!remote.accept('\x1b[99;3u'))
+    assert.ok(remote.accept('\x1b[99;9u'))
+    assert.equal(remote.hint, '')
+    assert.ok(remote.accept('\x1b[99;5u'))
+    assert.equal(remote.hint, 'Ctrl+C')
+  }
+})
 
 function capture(t) {
   const source = new PassThrough()
@@ -102,6 +130,17 @@ test('左键按下、拖动、释放和导航按键与普通输入保持原有�
     { type: 'release', x: 80, y: 5 }, 'b', { type: 'top' }, { type: 'bottom' },
     { type: 'previous' }, { type: 'next' }, { type: 'top' }, { type: 'bottom' },
   ])
+})
+
+test('TUI-14 增强复制按键逐字节输入只转发按下，重复与释放不改写草稿', async t => {
+  const { source, input } = capture(t)
+  let received = ''
+  input.on('data', chunk => { received += chunk.toString('latin1') })
+  const keys = 'a\x1b[99;9:1u\x1b[99;9:2u\x1b[99;9:3ub\x1b[99;5:1u\x1b[99;5:3u\x1b[27;5;99~c'
+  for (const byte of Buffer.from(keys)) source.write(Buffer.of(byte))
+  source.end()
+  await once(input, 'end')
+  assert.equal(received, 'a\x1b[99;9ub\x1b[99;5u\x1b[99;5uc')
 })
 
 test('其他按键逐字节透传，输入结束时丢弃残缺的鼠标报告', async t => {

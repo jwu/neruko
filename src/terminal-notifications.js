@@ -1,3 +1,5 @@
+import { taskBlock } from './terminal-brief.ts'
+
 const labels = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决' }
 
 function attention(row) {
@@ -22,16 +24,17 @@ export function reconcileBriefs(notices, rows, after) {
     const item = notices[i]
     if (!item.taskKey) continue
     const row = next.get(item.taskKey)
-    if (!row || row.id !== item.revision) {
+    if (!row || (row.id !== item.revision && !row.shown)) {
       notices.splice(i, 1)
       continue
     }
-    item.text = brief(row)
+    item.revision = row.id
+    item.text = taskBlock(row)
     item.notification = row.shown ? undefined : row.id
     next.delete(row.key)
   }
   for (const row of next.values()) notices.push({ after: row.shown ? null : after, taskKey: row.key, revision: row.id,
-    notification: row.shown ? undefined : row.id, text: brief(row) })
+    notification: row.shown ? undefined : row.id, text: taskBlock(row) })
 }
 
 // On restart place read history before the latest exchange. Reanchor items
@@ -60,7 +63,11 @@ export async function subscribeBriefs(client) {
 
 // The Host replaces the unread batch on every update. Keep display and receipt
 // separate so a hidden screen can wait, and a lost receipt can be retried.
-export async function watchBriefs(client, rl, show) {
+export function watchTaskBlocks(client, rl, show) {
+  return watchBriefs(client, rl, show, taskBlock)
+}
+
+export async function watchBriefs(client, rl, show, format = brief) {
   if (!(client?.watchNotifications || client?.watchTaskBriefs) || !client.ackNotifications) return
   let feed
   try { feed = await subscribeBriefs(client) } catch { return }
@@ -82,7 +89,7 @@ export async function watchBriefs(client, rl, show) {
         // Reconnection delivers any unacknowledged ids again.
       }
     }
-    show(fresh.map(brief), fresh, acknowledge, rows?.filter(row => row.key) ?? [])
+    show(fresh.map(format), fresh, acknowledge, rows?.filter(row => row.key) ?? [])
     if (batch.length && !fresh.length) acknowledge()
   }
   update(feed.value)

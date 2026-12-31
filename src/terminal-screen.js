@@ -664,7 +664,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     // contents when the flash expires, even if the transcript changed meanwhile.
     if (copyStatus && !decision?.busy && room > 0) {
       const label = width(copyStatus) + 2 <= columns ? ' ' + copyStatus + ' ' : fitLine(copyStatus, columns)
-      lines[0] += '\x1b[1G\x1b[7m' + label + '\x1b[27m'
+      const column = copyStatus === 'Copied!' ? columns - width(label) + 1 : 1
+      lines[0] += `\x1b[${column}G\x1b[7m` + label + '\x1b[27m'
     }
     render(lines, image, cursorRow, input.cursor + 1)
     restoringDraft = false

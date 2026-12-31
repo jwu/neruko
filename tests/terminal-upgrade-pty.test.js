@@ -17,8 +17,9 @@ const entries = Array.from({ length: 80 }, (_, i) => ({ id: i + 1, role: 'assist
 const driver = `
 import fcntl, os, pty, select, struct, subprocess, sys, termios
 master, slave = pty.openpty()
-fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-child = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave)
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
+if 'COPY_TEST' in os.environ: os.environ['PATH'] = os.environ['HOME']
+child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 while True:
     for fd in select.select([0, master], [], [])[0]:
@@ -28,7 +29,7 @@ while True:
         os.write(master if fd == 0 else 1, data)
 `
 
-async function fixture(t, mode) {
+async function fixture(t, mode, columns = 80) {
   const home = realpathSync(mkdtempSync('/tmp/neruko-pty-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const base = join(home, '.local/share/neruko'), data = join(home, 'data')
@@ -64,7 +65,10 @@ async function fixture(t, mode) {
       calls.push(method)
       if (method === 'watchConversation') {
         peer = wire
-        publish = state => wire.send({ id, value: { entries, before: null, ...state } })
+        // Put a right-aligned bubble border under the flash.
+        const history = mode === 'copy' ? entries.map(entry => entry.id === 80
+          ? { ...entry, text: '历史80\n末行' } : { ...entry, role: 'user' }) : entries
+        publish = state => wire.send({ id, value: { entries: history, before: null, ...state } })
         return publish(mode === 'stream' && commit === next ? { running: true, partial: '流式内容' } : {})
       }
       if (method === 'watchActions') offer = () => wire.send({ id, value: [{
@@ -76,9 +80,18 @@ async function fixture(t, mode) {
   server.listen(endpoint(data))
   await once(server, 'listening')
   t.after(() => server.close())
-  const proc = spawn('python3', ['-I', '-c', driver, process.execPath, 'neruko.js', 'chat'], {
+  if (mode === 'copy') {
+    for (const tool of ['pbcopy', 'wl-copy']) {
+      writeFileSync(join(home, tool), `#!${process.execPath}
+        const fs = require('node:fs')
+        fs.appendFileSync(process.env.HOME + '/copies', fs.readFileSync(0, 'utf8') + '\\n')
+      `, { mode: 0o700 })
+    }
+  }
+  const proc = spawn('python3', ['-I', '-c', driver, String(columns), process.execPath, 'neruko.js', 'chat'], {
     cwd: join(base, 'current'), detached: true,
     env: { PATH: process.env.PATH, HOME: home, NERUKO_HOME: data, TERM: 'xterm-256color',
+      ...(mode === 'copy' && { COPY_TEST: '1', WAYLAND_DISPLAY: 'fake' }),
       ...(mode === 'selection' && { SSH_TTY: 'test', COLORTERM: 'truecolor' }),
       NODE_OPTIONS: `--require=${home}/probe.cjs` },
   })
@@ -97,8 +110,9 @@ async function fixture(t, mode) {
     }
     assert.fail(`Missing ${text}, RPC ${calls}, output ${plain(output).slice(-1500)}`)
   }
-  await wait('Host aaaaaaa · TUI aaaaaaa')
+  await wait(mode === 'copy' ? '0 Agents' : 'Host aaaaaaa · TUI aaaaaaa')
   return {
+    copies: () => readFileSync(join(home, 'copies'), 'utf8'),
     colors: settings => writeFileSync(join(data, 'terminal.json'), JSON.stringify(settings)),
     wait, send: text => proc.stdin.write(text), offer: () => offer(), finish: () => publish({}),
     starts: () => readFileSync(join(home, 'starts'), 'utf8').trim().split('\n').map(row => row.split(' ')),
@@ -117,6 +131,47 @@ async function fixture(t, mode) {
       assert.ok(output.includes('\x1b[?1049l'))
     },
   }
+}
+
+for (const columns of [40, 80]) {
+  test('TUI-09 ' + columns + ' 列 PTY 聊天和草稿拖选后右上角闪现一秒，原位恢复', { timeout: 15000 }, async t => {
+    const tty = await fixture(t, 'copy', columns)
+    tty.send('草稿\x1b[D')
+    await tty.wait('> 草稿')
+    function rows() {
+      const lines = []
+      for (const [, row, line] of tty.screen().matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g))
+        lines[Number(row) - 1] = line
+      return lines
+    }
+    const chat = rows().findIndex(line => plain(line).includes('历史80')) + 1
+    assert.ok(chat > 1)
+    const flash = '\x1b[' + (columns - 8) + 'G\x1b[7m Copied! \x1b[27m'
+    for (const [row, from, to] of [[chat, 9, 14], [22, 3, 6]]) {
+      const before = rows(), first = before[0]
+      assert.match(plain(first), /╰─+╯$/)
+      const mouse = (code, x, end) => '\x1b[<' + code + ';' + x + ';' + row + end
+      tty.send(mouse(0, from, 'M') + mouse(32, to, 'M') + mouse(0, to, 'm'))
+      await t.waitFor(() => assert.match(rows()[0], /Copied!/), { interval: 20, timeout: 3000 })
+      assert.equal(rows()[0], first + flash)
+      const during = rows()
+      assert.equal(during.length, 24)
+      assert.deepEqual(during.slice(1, 17).map(plain), before.slice(1, 17).map(plain))
+      assert.equal(plain(during[21]), plain(before[21]))
+      assert.equal(tty.copies(), row === chat ? '历史80\n' : '历史80\n草稿\n')
+      await delay(750)
+      assert.equal(rows()[0], first + flash)
+      await t.waitFor(() => assert.equal(rows()[0], first), { interval: 20, timeout: 750 })
+      // The portrait blinks independently in rows 18–21.
+      assert.deepEqual(rows().slice(0, 17), [first, ...during.slice(1, 17)])
+      assert.deepEqual(rows().slice(21), during.slice(21))
+      assert.ok(tty.screen().endsWith('\x1b[22;5H'))
+    }
+    tty.send('原')
+    await tty.wait('草原稿')
+    tty.send('\x03')
+    await tty.quit()
+  })
 }
 
 test('TUI-06 全屏 PTY 拖选、Copy 和热切换主题，保持草稿与弹窗隔离', { timeout: 15000 }, async t => {

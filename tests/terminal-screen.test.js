@@ -159,7 +159,7 @@ test('TUI-07 拖动时不复制，松开采用最后落点，单击、空白、�
   term.input.write('\x1b[<0;6;22m\x1b[<0;6;22m')
   await term.screen()
   assert.deepEqual(copies(term), ['中文'])
-  assert.match(term.rawRow(1), /已发送 OSC 52/)
+  assert.match(term.rawRow(1), /\x1b\[1G\x1b\[7m 已发送 OSC 52 /)
   assert.doesNotMatch(term.text(), /Copied!/)
 })
 
@@ -179,7 +179,7 @@ test('TUI-08 终端拒绝剪贴板写入时只提示失败，不改草稿', asyn
   assert.doesNotMatch(term.text(), /Copied!|已发送 OSC/)
 })
 
-test('TUI-07/08 慢剪贴板连续三次拖选各写一次，左上角反显一秒后恢复首行', { skip: process.platform === 'win32' }, async t => {
+test('TUI-07/08 慢剪贴板连续三次拖选各写一次，右上角反显一秒后恢复首行', { skip: process.platform === 'win32' }, async t => {
   const home = mkdtempSync(join(tmpdir(), 'neruko-copy-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   for (const name of ['pbcopy', 'wl-copy']) {
@@ -198,7 +198,7 @@ test('TUI-07/08 慢剪贴板连续三次拖选各写一次，左上角反显一�
   drag(term, 5, 22, 6, 22)
   drag(term, 7, 22, 8, 22)
   for (let i = 0; i < 160 && !term.text().includes('Copied!'); i++) await delay(25)
-  assert.equal(term.rawRow(1), first + '\x1b[1G\x1b[7m Copied! \x1b[27m')
+  assert.equal(term.rawRow(1), first + '\x1b[72G\x1b[7m Copied! \x1b[27m')
   assert.equal(readFileSync(join(home, 'copies'), 'utf8'), '甲乙丙')
   assert.deepEqual((await term.screen()).slice(1, -2), before.slice(1, -2))
   assert.deepEqual(term.cursor(), cursor)

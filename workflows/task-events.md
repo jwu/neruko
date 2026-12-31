@@ -35,6 +35,37 @@
 3. **区分待决和完成**。另起用例，只把上例的 `finish` 改为 `ask`。即使模拟模型仍返回 `verify`，也应有 `decision` 通知，`mock.followUps()` 为空。若仍发信，先核对[验收输出解析](../src/task-review.ts)和 [Host 的来源检查](../src/host/auto-follow.ts)。
 4. **复验次数限制**。回到步骤 2，调用 `mock.report(mock.received[1], 'follow-up', '已补充窄屏测试。')`，等待 `await mock.reviewed(2)`。核对第二次验收仍使用原任务号和原委托，模拟 Pi 总共只收到两条消息。再用[验收测试](../tests/task-review.test.js)核对 `reviewOutcome(event, signal)` 保留摘要和建议，旧接口 `reviewTask(event, signal)` 仍返回摘要字符串。
 
+## 收到回报但对话中找不到播报
+
+1. **先保留现场**。在切换版本、重连或启动新客户端前，维护者核对安装入口、Host 的 `version`、TUI 子进程路径及启动时间，记录时区和所用数据目录。只在获授权的库中用只读连接查询元数据，不输出聊天、委托、摘要或回报正文。不要为取证新开聊天、订阅通知、调用 `ackNotifications` 或重发原任务。[未读查询](../src/core/task-notifications.js)会将已失效事件标成 `shown=1`，不能当作只读探针。
+2. **沿编号查证**。在隔离副本的 `inbox.sqlite` 上执行下列只读 SQL，分别绑定实际的 `:task` 和 `:report`。先查派发，再从回报反查事件，不能预先假定两者已关联。第一条查询只覆盖有聊天派发记录的任务。旧库缺少 `task_origins` 或没有 `dispatch_log` 记录时，用已知项目和任务号单查 `tracked_sends`。`cursor` 会随摄取推进，不能用当前值推断当时的顺序。若同一标签后来又被用于新任务，应按回报到达时已经存在的跟踪记录判断。
+
+```sql
+SELECT d.task, d.action, d.created, d.stopped, a.status, o.project, o.version,
+       s.id AS tracking, s.cursor, s.completed
+FROM dispatch_log d JOIN action_requests a ON a.id=d.action
+LEFT JOIN task_origins o ON o.task=d.task
+LEFT JOIN tracked_sends s ON s.task=d.task AND s.project=o.project
+WHERE d.task=:task AND d.purpose='dispatch';
+
+SELECT r.id, r.created, r.kind AS envelope, r.reply IS NOT NULL AS answered,
+       e.task, e.event, e.source, e.kind, e.sequence, e.state,
+       f.terminal, f.receipt IS NOT NULL AS has_receipt,
+       n.id AS notice, n.status, length(n.summary) AS chars, n.shown,
+       (SELECT count(*) FROM notifications x WHERE x.identity=n.identity) AS same_identity
+FROM reports r LEFT JOIN task_events e ON e.report=r.id
+LEFT JOIN event_senders f ON f.report=r.id
+LEFT JOIN notifications n ON n.reportId=r.id WHERE r.id=:report;
+```
+
+3. **区分归属与验收**。旧格式的 `[UI-04] 已完成。` 可凭唯一标签解析到原任务，`event` 为 `report/<回报号>`。没有 JSON 不等于没有编号。结构化事件按项目、任务、来源和事件号去重。旧文本的 `notifications.identity` 可能包含摘要，只在库内比较并输出匹配数，不输出原值。单条记录不能证明从未重试。核对 `event_senders`、当前绑定代次、叫停和待决回复。只有旧跟踪记录而无 `task_origins` 时可能只有规则通知。另一个边界是无编号完成可以写入 `fallback` 并影响后续阻塞，见[弱关联复验](host-migration.md#隔离复验)。
+4. **核对调度和结果**。沿 [Host 调度](../src/host/runtime.js)、[验收队列](../src/host/review-queue.ts) 和 [complete](../src/core/task-events.ts) 检查 `queued`、`running`、`ready`、`fallback` 或 `obsolete`。`ready` 表示已保存验收摘要。若 `automatic_followups` 有同一回报的占位，恢复时可直接取用已保存的结果。没有模型调用日志时，不能据此还原请求次数、精确时间或供应商。`fallback` 也可能是未满足验收条件，不能直接认定模型失败。
+5. **核对展示和回执**。`watchNotifications` 推送同一数据目录的未读批次，没有按聊天或窗口分派。[全屏终端](../src/terminal-screen.js)将摘要放入本地 `notices`，锚定到消息位置。跟随末尾时可加入画面，上翻、离线或确认弹窗可能延后展示。绘制后只检查通知首行是否在视口中。[逐行模式](../src/terminal.js)打印后回执。两者都用通知 `id`，不是回报号。`shown=1` 还可能来自失效清理，需结合 `active` 的条件判断。数据库没有记录确认客户端、确认时间、焦点或全文可见性。即使可推断已确认，也不能证明用户读完。
+6. **对照聊天历史**。[通知订阅](../src/terminal-notifications.js)独立于 `watchConversation`。后台验收不向 Durable 写助手消息。核对同一会话在回报到达至下一次输入间是否新增助手条目，只统计角色、时间和数量。已确认后同一窗口仍可保留本地文字，没有自动消失计时器。同进程重连且锚点保留时文字可继续显示，锚点移出历史窗口或本地通知被淘汰时可能看不到。兼容热切换可交接 `notices`。全新窗口没有这份内存状态，已确认项也不会重新推送。
+7. **隔离复现**。复用 [模拟终端](../tests/terminal-notifications.test.js) 和 [Host 重连测试](../tests/notification-host.test.js)，给虚构通知设置不同的通知号与回报号。先在 40 或 80 列、24 行上翻，推入 160 个汉字的已验收摘要，再按 Ctrl+End，检查回执与画面。用同一临时库分别在确认前后重开，预期未确认时仍可收取，确认后不重播。另在 40 列、8 行把摘要第 80 字设为唯一标记，从末尾跳到开头，检查首行可见时是否已回执而中间标记从未输出。这能证明展示判据的局限，不能证明真实窗口当时的尺寸或状态。
+
+8. **记录首个证据缺口**。分别写明最后可证实的状态、缺少的记录、影响范围和隔离反例。把修复建议和未决定的体验取舍交给请求方，不要通过修改已读状态验证推断。
+
 ## 定位故障与兼容性
 
 1. **沿回报路径检查**。验证者只检查隔离实例，按首个不符合预期的位置定位。不要向真实项目重发委托。

@@ -1,4 +1,3 @@
-import type { Assessment } from './intent-review.ts'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -37,6 +36,9 @@ export function openActions(dir: string, execute: Executor) {
     );
     CREATE TABLE IF NOT EXISTS proposal_links (
       request TEXT PRIMARY KEY, action TEXT NOT NULL, suggestion INTEGER UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS follow_up_links (
+      request TEXT NOT NULL, purpose TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY(request, purpose)
     )`)
     // A previous process may have delivered the message just before it exited.
     db.prepare("UPDATE action_requests SET status='unknown', result=? WHERE status='running'").run(uncertain)
@@ -71,24 +73,26 @@ export function openActions(dir: string, execute: Executor) {
   }
   // A repeated tool call must return the original decision, even after cancellation.
   function existing(turn?: Submission, plan?: Plan) {
-    if (plan?.taskId) return policy.prior(plan)
+    if (plan?.taskId) {
+      const row = policy.prior(plan) ?? db.prepare(`${records} JOIN follow_up_links f ON f.action=a.id
+        WHERE f.request=? AND f.purpose=?`).get(plan.turn.requestId, plan.purpose)
+      if (row && row.task !== plan.taskId) throw error('invalid_input', '本轮同类跟进已关联其他任务')
+      return row
+    }
     if (!turn?.requestId) return
     return db.prepare(`${records} JOIN proposal_links p ON p.action=a.id
-      WHERE p.request=? OR p.suggestion=? LIMIT 1`).get(turn.requestId, plan?.suggestion ?? null)
+      WHERE p.request=?`).get(turn.requestId)
   }
   function remember(turn: Submission | undefined, plan: Plan | undefined, id: string) {
     if (!turn?.requestId || plan?.taskId) return
-    db.prepare('INSERT INTO proposal_links(request,action,suggestion) VALUES (?,?,?)')
-      .run(turn.requestId, id, plan?.suggestion ?? null)
+    db.prepare('INSERT INTO proposal_links(request,action) VALUES (?,?)').run(turn.requestId, id)
   }
-  function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit?: false, assessment?: Assessment): Promise<ProposalResult>
+  function propose(input: ActionInput, turn: Submission, signal?: AbortSignal): Promise<ProposalResult>
   function propose(input: ActionInput, turn: undefined, signal: undefined, explicit: true): Promise<ProposalResult | Receipt>
-  async function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit = false, assessment?: Assessment): Promise<ProposalResult | Receipt> {
+  async function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit = false): Promise<ProposalResult | Receipt> {
     signal?.throwIfAborted()
-    const candidate = policy.plan(input, turn, assessment, signal)
-    const plan = candidate instanceof Promise ? await candidate : candidate
-    signal?.throwIfAborted()
-    if (plan && 'clarify' in plan) return { status: 'clarify', result: plan.result ?? '请先问清要交给哪个项目、执行哪一项。没有发送或创建待确认操作。' }
+    if (!explicit && !turn) throw error('invalid_input', '缺少聊天请求编号')
+    const plan = turn && policy.plan(input, turn)
     const prior = existing(turn, plan)
     if (prior) return view(prior)
     const snapshot = await execute.prepare(plan ? { kind: 'send', project: input.project, text: plan.text } : input)
@@ -102,10 +106,14 @@ export function openActions(dir: string, execute: Executor) {
       .all(snapshot.project, snapshot.kind)
     const same = matching.find(row => {
       const old = JSON.parse(String(row.snapshot)) as Snapshot
-      return old.kind === 'adopt' ? old.address === snapshot.address : old.text === snapshot.text || old.text === input.text
+      return old.kind === 'adopt' ? old.address === snapshot.address : old.text === snapshot.text &&
+        (!plan?.taskId || row.task === plan.taskId)
     })
     if (same) {
-      remember(turn, plan, String(same.id))
+      if (plan?.taskId) {
+        db.prepare('INSERT INTO follow_up_links(request,purpose,action) VALUES (?,?,?)')
+          .run(plan.turn.requestId, plan.purpose, same.id)
+      } else remember(turn, plan, String(same.id))
       return view(same)
     }
     // A legacy Herdr binding without a saved creation time still needs human review.
@@ -115,14 +123,9 @@ export function openActions(dir: string, execute: Executor) {
     // Explicit terminal sends do not grant model follow-up authority.
     if (explicit && snapshot.kind === 'send' && identified && !popup)
       return execute.confirm(snapshot)
-    if (plan && plan.level !== 'popup' && identified && !popup) {
+    if (plan && identified && !popup) {
       if (snapshot.kind !== 'send') throw error('invalid_input', '派发目标不是发信操作')
-      snapshot.confirmation = { level: plan.level }
-      if (plan.level === 'chat' && !plan.suggestion) {
-        const { project, text } = snapshot
-        plan.current.offer = { entry: plan.turn.id, project, text, snapshot }
-        return { status: 'confirmation_required', project, text, confirmation: { level: 'chat' }, result: `要我让 ${project} ${text}吗？` }
-      }
+      snapshot.confirmation = { level: 'direct' }
       const id = randomUUID()
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -136,7 +139,7 @@ export function openActions(dir: string, execute: Executor) {
       return deliver(id, { ...snapshot, dispatchId: id })
     }
     snapshot.confirmation = popup ?? {
-      level: 'popup', reason: identified ? '无法核实本次委托的范围。' : '缺少原绑定的会话创建时间。',
+      level: 'popup', reason: '缺少原绑定的会话创建时间。',
       impact: '确认后将把所示正文发送到该会话，无法撤回。',
     }
     const pending = db.prepare("SELECT count(*) AS total FROM action_requests WHERE status IN ('pending','running')").get()
@@ -147,11 +150,15 @@ export function openActions(dir: string, execute: Executor) {
       row = db.prepare("INSERT INTO action_requests VALUES (?, ?, 'pending', NULL) RETURNING *")
         .get(randomUUID(), JSON.stringify(snapshot))
       if (!row) throw error('operation_failed', '未能保存待确认操作')
+      if (plan?.taskId) {
+        db.prepare('INSERT INTO dispatch_log(action, task, request, entry, purpose) VALUES (?, ?, ?, ?, ?)')
+          .run(row.id, plan.taskId, plan.turn.requestId, plan.turn.id, plan.purpose)
+      }
       remember(turn, plan, String(row.id))
       db.exec('COMMIT')
     } catch (cause) { db.exec('ROLLBACK'); throw cause }
     publish()
-    return view(row)
+    return view(db.prepare(`${records} WHERE a.id=?`).get(row.id))
   }
   async function decide(params: { id: string; approve: boolean }) {
     const { id, approve } = params ?? {}
@@ -162,8 +169,10 @@ export function openActions(dir: string, execute: Executor) {
       .get(approve ? 'running' : 'cancelled', approve ? null : '已取消，未执行。', id)
     if (!row) throw error('not_pending', '此操作已处理或不存在，请核对最新状态')
     publish()
-    if (!approve) return view(row)
-    return deliver(id, JSON.parse(String(row.snapshot)) as Snapshot)
+    const saved = db.prepare(`${records} WHERE a.id=?`).get(id)
+    if (!approve) return view(saved)
+    const snapshot = JSON.parse(String(row.snapshot)) as Snapshot
+    return deliver(id, saved?.task ? { ...snapshot, dispatchId: id } : snapshot)
   }
   async function deliver(id: string, snapshot: Snapshot) {
     let status: ActionStatus, result: string
@@ -188,8 +197,9 @@ export function openActions(dir: string, execute: Executor) {
   }
   return {
     model: {
-      propose: (input: ActionInput, turn?: Submission, signal?: AbortSignal, assessment?: Assessment) => propose(input, turn, signal, false, assessment), list,
-      begin(...args: Parameters<typeof policy.begin>) { if (policy.begin(...args)) publish() },
+      propose: (input: ActionInput, turn: Submission, signal?: AbortSignal) => propose(input, turn, signal), list,
+      begin: policy.begin,
+      stop(taskId: string, turn: Submission) { policy.stop(taskId, turn); publish() },
     }, decide,
     abort() { if (policy.abort()) publish() },
     terminal: (input: ActionInput) => propose(input, undefined, undefined, true),

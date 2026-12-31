@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { connect } from '../src/local.js'
 import { openAgent } from '../src/agent.js'
 import { inbox } from '../src/core/inbox.js'
 import { defaultHome, persona, root } from '../src/paths.js'
@@ -17,13 +18,34 @@ test('从其他目录启动仍以仓根定位人格、默认数据和研发项�
   assert.equal(persona, join(repo, 'NERUKO.md'))
   assert.equal(defaultHome, join(repo, '.data'))
   const cwd = temp(t)
-  const env = { ...process.env, NERUKO_HOME: join(cwd, 'data') }
+  // Keep both CLI processes on the same isolated Host, independent of the temporary idle timeout.
+  const dir = temp(t)
+  const env = { ...process.env, NERUKO_HOME: dir }
   const run = async cmd => JSON.parse((await promisify(execFile)(process.execPath,
     [join(repo, 'neruko.js'), cmd], { cwd, env })).stdout)
-  const project = await run('self')
-  assert.equal(project.cwd, repo)
-  assert.deepEqual(await run('projects'), [project])
+  await withHost(env, async () => {
+    const project = await run('self')
+    assert.equal(project.cwd, repo)
+    assert.deepEqual(await run('projects'), [project])
+  })
 })
+
+async function withHost(env, run) {
+  const child = spawn(process.execPath, ['neruko.js', 'host'], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  const exit = once(child, 'exit')
+  try {
+    await Promise.race([once(child.stdout, 'data'), exit.then(() => { throw Error('测试 Host 启动失败') })])
+    const client = await connect(env.NERUKO_HOME)
+    try { await run() } finally {
+      try { await client.call('shutdown') } finally { client.close() }
+    }
+  } catch (error) {
+    child.kill()
+    throw error
+  } finally {
+    await exit
+  }
+}
 
 test('显式空目录不能回落个人实例', async () => {
   await assert.rejects(promisify(execFile)(process.execPath, ['neruko.js', 'projects'], {
@@ -134,7 +156,7 @@ test('agents 只读查询区分在线候选、未知地址和不可用，重开�
   }
 })
 
-test('模型只可提议绑定或发信，重开预览不沿用提议权限', async t => {
+test('正式对话可发信、提议绑定和停止跟进，重开预览只保留查询', async t => {
   const dir = temp(t)
   const { env, requests } = await mockModel(t, dir, text => JSON.parse(text))
   const original = process.env
@@ -160,7 +182,7 @@ test('模型只可提议绑定或发信，重开预览不沿用提议权限', as
   const send = { kind: 'send', project: 'demo', text: '请核对\n编号 7 的结论。' }
   try {
     assert.deepEqual(JSON.parse(await call('lookup', { view: 'actions' })), [])
-    assert.deepEqual(requests[0].tools.map(tool => tool.function.name), ['lookup', 'propose'])
+    assert.deepEqual(requests[0].tools.map(tool => tool.function.name), ['lookup', 'propose', 'stopTask'])
     assert.deepEqual(JSON.parse(await call('propose', adopt)), { id: '1', status: 'pending', ...adopt })
     assert.deepEqual(JSON.parse(await call('propose', send)), { id: '2', status: 'pending', ...send })
     for (const invalid of [{ ...send, kind: 'approve' }, { ...send, text: ' ' }, { ...adopt, address: undefined },
@@ -220,11 +242,15 @@ test('重启后保留对话，简报仅发送待决项', async t => {
   const dir = temp(t)
   const { env, requests } = await mockModel(t, dir)
   const run = async (...args) => (await promisify(execFile)(process.execPath, ['neruko.js', ...args], { env })).stdout.trim()
-  assert.equal(await run('ask', '柚子七号'), '好呀')
-  await run('report', 'blog', 'info', '部署成功')
-  assert.equal(await run('brief'), '没有待你拍板的事。')
-  await run('report', 'game', 'ask', '选择试玩时间')
-  assert.equal(await run('brief'), '好呀')
+  await withHost(env, async () => {
+    assert.equal(await run('ask', '柚子七号'), '好呀')
+  })
+  await withHost(env, async () => {
+    await run('report', 'blog', 'info', '部署成功')
+    assert.equal(await run('brief'), '没有待你拍板的事。')
+    await run('report', 'game', 'ask', '选择试玩时间')
+    assert.equal(await run('brief'), '好呀')
+  })
   assert.equal(requests.length, 2)
   const history = JSON.stringify(requests[1].messages)
   for (const word of ['Neruko', '柚子七号', '好呀', '选择试玩时间']) assert.ok(history.includes(word), word)

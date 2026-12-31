@@ -8,7 +8,7 @@ const destructiveGit = /\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\b.{0,100}?\
 const destroy = /(?:删除|删掉|删了|清空|清除|清理|重置|覆盖|格式化|移除)(?!按钮|文案|图标)|\b(?:delete|purge|destroy|truncate|format|overwrite|remove)\b(?!\s+button)/i
 const stored = /数据|文件|目录|记录|备份|分区|磁盘|硬盘|生产库|线上库|仓库|分支|日志|历史|账号|账户|全部|所有|\b(?:data|databases?|db|files?|directories|directory|records?|backups?|disks?|drives?|tables?|logs?|branches|repositories|accounts?|everything)\b/i
 
-const access = /(?:设置为|设为|设成|改为|升为|提升为|添加为)\s*管理员|(?:仓库|项目)可见性|(?:改为|设为)公开|提权|越权|授权给|授权.{0,24}(?:读|写|访问|执行)|授予|赋予|加权限|扩大权限|(?:禁用|关闭|取消|绕过|跳过)(?:访问限制|鉴权|认证|[^，。；\n]{0,18}权限检查|验证|安全检查)|\b(?:chmod|chown|sudo|grant|revoke)\b|\b(?:disable|bypass)\s+(?:auth\w*|security|access control)\b/i
+const access = /(?:设置为|设为|设成|改为|改成|升为|提升为|添加为)\s*管理员|(?:仓库|项目)可见性|(?:改为|改成|设为)公开|提权|越权|授权给|授权.{0,24}(?:读|写|访问|执行)|授予|赋予|加权限|扩大权限|(?:禁用|关闭|取消|绕过|跳过)(?:访问限制|鉴权|认证|[^，。；\n]{0,18}权限检查|验证|安全检查)|\b(?:chmod|chown|sudo|grant|revoke)\b|\b(?:disable|bypass)\s+(?:auth\w*|security|access control)\b/i
 const changeAccess = /(?:修改|变更|更改|调整|提升|提高|开放|放开|开启|开通|增加|添加|撤销|撤回|移除|取消|收回|降低)\s*(?:\S{0,16}的|访问|文件|读写|用户|目录|项目|管理员)?(?:权限(?!设置页|页|界面|按钮|文案)|管理员|访问权|读写权)|权限\s*(?:改为|改成|设为)/
 const changeAccessEnglish = /\b(?:change|modify|elevate|give|enable|add|remove)\b.{0,32}\b(?:permissions?|privileges?|admin|root access|write access)\b/i
 

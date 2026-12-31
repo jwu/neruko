@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { persona } from './paths.js'
-import { createReview } from './host/intent-review.ts'
 import { conversation, proposalContext } from './conversation.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -35,26 +34,20 @@ async function withActions(request) {
   }
 }
 
-function proposalTool(actions, review) {
+function proposalTool(actions) {
   return defineTool({
     name: 'propose', replay: 'unsafe',
-    description: 'adopt 传项目和完整地址。send 首次传项目和完整正文。用户明确希望开发功能或修复问题（含你的 TUI）时，首轮即用 intent=request，无需专门交接措辞。仅讨论、意图不明或拒绝时不派发。' +
-      '回应用户已看到的方案时，明确同意落实具体任务用 accept，本轮提交，不扩大范围。仅回答或确认事实是 answer，仅选择是 choice，拒绝或叫停是 cancel。' +
-      '以 Host 回执为准。方案选择和常规部署先核对，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时遵循 result，只澄清缺失项。事实回答、拒绝和复核失败无需追问，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
-      '跟进用 send，从 lookup actions 核对授权 taskId 和回执，成对传 taskId 和 followUp，省略 intent。progress 问进度、verify 要证据均不传 text。context 传本轮明确补充的复现条件、复现步骤或版本原文，不重发已派发的用户原文。' +
-      '本轮仅补充参考对象时，已投递的任务用 followUp=context，text 传本轮用户完整原文，不重新派发。上一轮明确需求尚未投递时可用 request 交 Host 核验。',
+    description: '你和用户决定何时派发。send 传绑定项目和完整正文，普通消息原样直发。用户明确需求、选定方案或补足范围时及时执行，不重复确认。仅讨论、拒绝或缺少关键信息时不调用。' +
+      '已投递任务先用 lookup actions 查回执，不重复派发。跟进传 taskId 和 followUp，context 传补充正文，progress 和 verify 不传 text。' +
+      'adopt 传项目和完整地址。高风险操作 pending 时等待用户在终端决定。只按回执说明投递结果。',
     parameters: { type: 'object', properties: {
       kind: { type: 'string', enum: ['adopt', 'send'] }, project: { type: 'string' },
-      intent: { type: 'string', enum: ['request', 'accept', 'answer', 'choice', 'cancel'] },
       address: { type: 'string' }, text: { type: 'string' },
       followUp: { type: 'string', enum: ['progress', 'context', 'verify'] }, taskId: { type: 'string' },
     }, additionalProperties: false, required: ['kind', 'project'] },
-    execute: async (args, api, context) => {
-      const { intent, ...input } = args
+    execute: async (input, api, context) => {
       const { kind, project, address, text, followUp, taskId } = input
       const tracking = followUp !== undefined || taskId !== undefined
-      if (intent !== undefined && (kind !== 'send' || tracking))
-        throw Error('intent 仅用于首次发信')
       if (tracking && (kind !== 'send' || !followUp || !taskId?.trim()))
         throw Error('跟进须用 send 并同时指定 followUp 和 taskId')
       const needsText = kind === 'send' && (!tracking || followUp === 'context')
@@ -63,8 +56,7 @@ function proposalTool(actions, review) {
       if (!project.trim() || !validAddress || !validText) throw Error('请核对项目、地址和正文是否符合操作要求')
       const turn = await api.commit(tx => proposalContext(tx, api.conversationId, api.taskId), context)
       if (!turn) throw Error('当前轮缺少单一用户聊天输入，无法提交操作')
-      const assessment = intent === undefined ? undefined : { intent, review }
-      const row = await withActions(() => actions.propose(input, turn, context.abortSignal, assessment))
+      const row = await withActions(() => actions.propose(input, turn, context.abortSignal))
       api.output(JSON.stringify(row))
       return {}
     },
@@ -107,7 +99,19 @@ export async function openAgent(dir, box, discover, actions) {
       return {}
     },
   })
-  const tools = actions ? [lookup, proposalTool(actions, createReview(models, provider, modelId))] : [lookup]
+  const stopTask = defineTool({
+    name: 'stopTask', replay: 'safe', description: '用户要求停止跟进时，按已核实的 taskId 停止本地跟进。不能撤回已发消息或终止远端进程。',
+    parameters: { type: 'object', properties: { taskId: { type: 'string' } }, required: ['taskId'], additionalProperties: false },
+    execute: async ({ taskId }, api, context) => {
+      const turn = await api.commit(tx => proposalContext(tx, api.conversationId, api.taskId), context)
+      if (!turn) throw Error('当前轮缺少单一用户聊天输入')
+      context.abortSignal?.throwIfAborted()
+      await withActions(() => actions.stop(taskId, turn))
+      api.output('已停止跟进，已发消息无法撤回。')
+      return {}
+    },
+  })
+  const tools = actions ? [lookup, proposalTool(actions), stopTask] : [lookup]
   registry.install(defineExtension({ name: 'neruko', tools }))
   const storage = await openNodeSqliteStorage(join(dir, 'chat.sqlite'))
   const harness = await Harness.open(storage, { models, registry }, ctx)

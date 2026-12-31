@@ -23,11 +23,11 @@ test('待确认内容由 Host 保存，崩溃后只恢复状态，不重试结�
   let calls = 0
   const execute = { prepare: () => snapshot, confirm: () => { calls++ } }
   let queue = openActions(dir, execute)
-  const row = await queue.model.propose(snapshot)
+  const row = await queue.terminal(snapshot)
   assert.equal(row.status, 'pending')
   assert.ok(!('createdMs' in row))
-  assert.equal((await queue.model.propose(snapshot)).id, row.id)
-  assert.deepEqual(Object.keys(queue.model).sort(), ['begin', 'list', 'propose'])
+  assert.equal((await queue.terminal(snapshot)).id, row.id)
+  assert.deepEqual(Object.keys(queue.model).sort(), ['begin', 'list', 'propose', 'stop'])
   queue.close()
   queue = openActions(dir, execute)
   assert.deepEqual(queue.model.list(), [row])
@@ -46,14 +46,15 @@ test('待确认内容由 Host 保存，崩溃后只恢复状态，不重试结�
 test('自然语言提议经两端核对，取消不写入，同时批准只发送一次，目标变化不执行', { timeout: 20000 }, async t => {
   const dir = directory(t)
   const env = { ...process.env }
-  const project = 'demo', address = 't1', text = '第一行\n请复核进度。'
+  const project = 'demo', address = 't1', text = '第一行\n删除历史记录。'
   const adopt = { kind: 'adopt', project, address }
   const send = { kind: 'send', project, text }
   const model = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     const last = JSON.parse(body).messages.at(-1)
-    const args = last.role === 'user' && last.content !== '先停一下' && (last.content.includes('绑定') ? adopt : send)
+    const args = last.role === 'user' && (last.content.includes('绑定') ? adopt :
+      last.content.startsWith('让 demo') ? { ...send, text: last.content.slice(7) } : send)
     const delta = args ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`,
       type: 'function', function: { name: 'propose', arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: '请核对' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -125,7 +126,7 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 
   await report('已完成。')
   await t.waitFor(() => assert.equal(notifications.value[0]?.taskId, message.id))
   await a.ackNotifications([notifications.value[0].id])
-  // A real user turn can authorize a task. Never forward the unrelated tool body.
+  // Ordinary messages use the body prepared by Neruko.
   const { submissionId } = await a.submit({ text: '让 demo 修复聊天窗口缩放错位' })
   await a.wait(submissionId)
   await t.waitFor(() => assert.equal(right.value.at(-1)?.purpose, 'dispatch'))
@@ -141,11 +142,11 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 
   writeFileSync(join(dir, 'hold'), '')
   const active = await a.submit({ text: '让 demo 检查历史滚动' })
   await t.waitFor(() => assert.equal(readFileSync(join(dir, 'gets'), 'utf8'), '..'))
-  const stop = await b.submit({ text: '先停一下' })
+  const stop = b.call('abortConversation')
   await t.waitFor(() => assert.equal(right.value.at(-1)?.stopped, true))
   writeFileSync(join(dir, 'resume'), '')
-  await a.wait(active.submissionId)
-  await b.wait(stop.submissionId)
+  await stop
+  await a.wait(active.submissionId).catch(() => {})
   await t.waitFor(() => assert.equal(left.value.at(-1)?.status, 'failed'))
   assert.match(left.value.at(-1).result, /停止/)
   const changed = await ask('再发一次')

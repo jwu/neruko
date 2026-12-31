@@ -1,7 +1,6 @@
 import type { actionRisk } from './action-risk.ts'
-import type { Turn } from './dispatch-intent.ts'
 
-export type Submission = Turn & { requestId: string }
+export type Submission = { id: number; requestId: string }
 export type FollowUp = 'progress' | 'verify' | 'context'
 export type ActionInput = { project: string } & (
   | { kind: 'adopt'; address: string; text?: never; taskId?: never; followUp?: never }
@@ -37,10 +36,4 @@ export type ActionView = Target & {
   userEntry?: number
   stopped?: boolean
 }
-export type ProposalResult = ActionView | { status: 'clarify'; result: string } | {
-  status: 'confirmation_required'
-  project: string
-  text: string
-  confirmation: { level: 'chat' }
-  result: string
-}
+export type ProposalResult = ActionView

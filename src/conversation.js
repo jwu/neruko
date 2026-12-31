@@ -33,23 +33,6 @@ function visibleMessage(entry) {
   }
 }
 
-async function recentVisible(tx, conversationId, limit, before) {
-  const messages = []
-  const query = { conversationId, order: 'descending' }
-  if (before !== undefined) query.maxEntryId = before
-  let page
-  do {
-    page = await tx.scanEntries(query, 16, page?.next)
-    for (const item of page.items) {
-      if (item.id === before) continue
-      const message = visibleMessage(item)
-      if (message) messages.unshift(message)
-      if (messages.length === limit) return messages
-    }
-  } while (page.next)
-  return messages
-}
-
 // 只接受当前工具所属运行轮的单条聊天输入。队列、工具参数和模型消息都不能指定授权来源。
 export async function proposalContext(tx, conversationId, taskId) {
   const { run, tools } = await tx.doc(LiveDoc, conversationId)
@@ -60,8 +43,7 @@ export async function proposalContext(tx, conversationId, taskId) {
   if (entry?.model.length !== 1) return
   const { role, content: text } = entry.model[0]
   if (role !== 'user' || typeof text !== 'string' || text.startsWith(legacyPrompt)) return
-  const previous = await recentVisible(tx, conversationId, 4, entry.id)
-  return { id: entry.id, requestId: input.requestId, text, previous }
+  return { id: entry.id, requestId: input.requestId }
 }
 
 function cursor(id) {
@@ -122,9 +104,7 @@ export function conversation(harness, root, actions) {
       // 同一事务内查重并接收输入，防止断线重试在叫停或改绑后重新登记授权。
       const submissionId = await root.commit(async tx => {
         if (kind === 'chat' && actions?.begin && !await tx.submissionByRequest(root.id, draft.requestId)) {
-          // 排队期间新生成的建议，不能成为用户提交时已同意的内容。
-          const [last] = await recentVisible(tx, root.id, 1)
-          await actions.begin(draft.requestId, text, last?.id ?? null)
+          await actions.begin(draft.requestId)
         }
         return root.admit(tx, draft)
       }, ctx)

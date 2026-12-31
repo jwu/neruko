@@ -10,7 +10,7 @@
 
 模型通过 `lookup` 查询登记、在线 Agent、订阅、提醒、待决、近期回报和操作记录。`actions` 视图可按 `taskId` 核对任务历史和投递回执。用户要求查找或联系 Agent 时，`agents` 视图可列出最多 20 个候选或核对单个地址，只返回地址、机器、目录、状态和自报项目名。预览禁用在线查询。
 
-[对话适配器](../src/conversation.js)从当前运行轮的单条已接收 `chat` 输入取得用户原文和紧邻的可见对话。排队中的其他任务、模型参数和外来文本不能充当本轮委托。[模型工具](../src/agent.js)将 `propose` 交给 Host 按[授权条件](authorization.md#单次操作确认)处理，中断后不重放。聊天正文里的 `/send` 和 `/start` 只作文本。
+[对话适配器](../src/conversation.js)以当前运行轮已接收的 `chat` 输入标识真实聊天轮。排队中的其他任务、模型参数和外来文本不能充当本轮委托。[模型工具](../src/agent.js)将 `propose` 和 `stopTask` 交给 Host 按[授权条件](authorization.md#单次操作确认)处理，发信中断后不重放。聊天正文里的 `/send` 和 `/start` 只作文本。
 
 简报和状态请求不授权发信。`brief` 的快照只含全部待决项。没有待决项时返回 `{ empty: true }`，不提交模型请求。`status` 还包含最近 20 条回报。见[对话回归](../tests/neruko.test.js)。
 

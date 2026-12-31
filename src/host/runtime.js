@@ -1,9 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inbox } from '../core/inbox.js'
-import { actionRisk } from './action-risk.ts'
-import { conversationDecision } from './dispatch-intent.ts'
-import { validProjectName } from '../core/projects.js'
 import { openActions } from './actions.ts'
 import { runningVersion } from '../version.js'
 import { operations } from './operations.js'
@@ -74,7 +71,7 @@ export function runtime(dir, { preview, link } = {}) {
       case 'ackNotifications': return box.notifications.acknowledge(params.ids)
       case 'terminalAction': {
         if (!actions) throw Object.assign(Error('预览不能执行终端操作'), { code: 'forbidden' })
-        const { kind, project, text } = params
+        const { kind, project } = params
         if (kind === 'start') {
           if (!starting.has(project))
             starting.set(project, terminalStart(project).finally(() => starting.delete(project)))
@@ -87,11 +84,6 @@ export function runtime(dir, { preview, link } = {}) {
             invalid('项目已有绑定，请用 /adopt 核对新目标。')
           const { kind, ...registration } = params
           return execute(kind, registration)
-        }
-        if (kind === 'send' && validProjectName(project) && typeof text === 'string' && !actionRisk(kind, text) &&
-            /方案|部署|\bdeploy\b/i.test(text)) {
-          if (!conversationDecision(text)) invalid('请在对话中明确要执行的方案或部署版本。')
-          return (await agent()).submit({ requestId: crypto.randomUUID(), text: `让 ${project} ${text}` })
         }
         return actions.terminal(params)
       }

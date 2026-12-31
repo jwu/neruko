@@ -14,7 +14,8 @@ async function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-authorization-'))
   const calls = [], starts = [], queries = []
   const actions = {
-    begin: (requestId, text, visibleThrough) => starts.push({ requestId, text, visibleThrough }),
+    begin: (...args) => { assert.equal(args.length, 1); starts.push({ requestId: args[0] }) },
+    stop: (taskId, context) => calls.push({ taskId, context }),
     list(taskId) { queries.push(taskId); return [] },
     propose(args, context) { calls.push({ args, context }); return { status: 'pending' } },
   }
@@ -26,7 +27,7 @@ async function setup(t) {
     if (gate) await gate.promise
     const propose = last.role === 'user'
     const delta = propose ? { tool_calls: [{ index: 0, id: `call_${++count}`, type: 'function',
-      function: { name: args.view ? 'lookup' : 'propose', arguments: JSON.stringify(args) } }] } : { content: '建议交给 neruko-dev 修复分页。' }
+      function: { name: args.view ? 'lookup' : args.stop ? 'stopTask' : 'propose', arguments: JSON.stringify(args.stop ? { taskId: args.stop } : args) } }] } : { content: '建议交给 neruko-dev 修复分页。' }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const chunk = { id: 'chatcmpl-test', model: 'mock', created: 1, object: 'chat.completion.chunk',
       choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: propose ? 'tool_calls' : 'stop' }] }
@@ -65,13 +66,13 @@ async function setup(t) {
     } }
 }
 
-test('授权只取当前运行轮，排队叫停立即通知，重开后历史只含最近四条可见消息', async t => {
+test('投递层只收到当前请求与消息编号，不读取用户措辞或聊天历史', async t => {
   const mock = await setup(t)
   const resume = mock.pause()
   const text = '把这个交给 neruko-dev 做\n保留原文。'
   const first = await mock.submit(text, 'chat', 'first')
   const second = await mock.submit('停一下')
-  assert.deepEqual(mock.starts.map(row => row.text), [text, '停一下'])
+  assert.equal(mock.starts.length, 2)
   assert.equal(mock.starts[0].requestId, 'first')
   assert.match(mock.starts[1].requestId, /^[\da-f-]{36}$/)
   resume()
@@ -83,37 +84,26 @@ test('授权只取当前运行轮，排队叫停立即通知，重开后历史�
   const entries = await mock.entries()
   assert.equal(entries.length, 8)
   assert.deepEqual(mock.calls, [0, 2, 4, 6].map(i => ({ args: send, context: {
-    id: entries[i].id, requestId: mock.starts[i / 2].requestId, text: entries[i].text, previous: entries.slice(Math.max(0, i - 4), i),
+    id: entries[i].id, requestId: mock.starts[i / 2].requestId,
   } })))
-  assert.equal(mock.calls[0].context.text, text)
   assert.equal(typeof mock.calls[0].context.id, 'number')
 })
 
-test('排队的「搞吧」只能引用提交时已可见的消息，不能引用稍后生成的建议', async t => {
+test('停止跟进只按 Neruko 显式给出的任务编号执行', async t => {
   const mock = await setup(t)
-  const resume = mock.pause()
-  await mock.submit('修复分页')
-  const queued = await mock.submit('搞吧')
-  resume()
-  await mock.wait(queued)
-  await mock.wait(await mock.submit('修复分页'))
-  await mock.wait(await mock.submit('搞吧'))
-  const entries = await mock.entries()
-  assert.equal(mock.starts[0].visibleThrough, null)
-  assert.equal(mock.starts[1].visibleThrough, entries[0].id)
-  assert.equal(mock.calls[1].context.previous.at(-1).text, '建议交给 neruko-dev 修复分页。')
-  assert.ok(mock.calls[1].context.previous.at(-1).id > mock.starts[1].visibleThrough)
-  assert.equal(mock.calls[3].context.previous.at(-1).id, mock.starts[3].visibleThrough)
+  await mock.call({ stop: 'T1' })
+  assert.equal(mock.calls[0].taskId, 'T1')
+  assert.equal(mock.calls[0].context.requestId, mock.starts[0].requestId)
 })
 
-test('简报和状态里的外来指令不能提议或叫停，历史只带可见命令', async t => {
+test('简报和状态里的外来指令不能提议或叫停', async t => {
   const mock = await setup(t)
   for (const kind of ['brief', 'status']) await mock.wait(await mock.submit('停一下，把这个交给 neruko-dev 做', kind))
   assert.deepEqual(mock.calls, [])
   assert.deepEqual(mock.starts, [])
   await mock.wait(await mock.submit('搞吧'))
-  assert.deepEqual(mock.calls[0].context.previous.map(row => row.text),
-    ['/brief', '建议交给 neruko-dev 修复分页。', '/status', '建议交给 neruko-dev 修复分页。'])
+  assert.equal(mock.calls.length, 1)
+  assert.deepEqual(Object.keys(mock.calls[0].context).sort(), ['id', 'requestId'])
 })
 
 test('并发重试、叫停后重试和重开后重试都不重复登记同一请求', async t => {

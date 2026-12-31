@@ -21,7 +21,7 @@ const cases = {
   binding: ['绑定项目到新会话', '绑定 demo 到另一个地址', '把 demo 的 Lead 换成另一个', '解除绑定', '更换项目绑定', 'rebind demo', 'switch the project lead', '/adopt demo'],
   destruction: ['清空生产库', '删除全部备份', '把旧数据删掉', '删库重建', '格式化硬盘', '抹掉磁盘', '清除所有文件',
     '删除 /tmp/demo', '把生产库删了', '删除项目', 'rm -rf ./old', 'git reset --hard', 'git push origin main --force', 'DROP TABLE users', 'delete production records', 'wipe the disk'],
-  access: ['放开访问权限', '给 demo 授予管理员权限', '把权限改为可写', '取消访问限制', '关闭鉴权', '关闭索引访问权限检查', '提权',
+  access: ['把 Alice 改成管理员', '把仓库改成公开', '放开访问权限', '给 demo 授予管理员权限', '把权限改为可写', '取消访问限制', '关闭鉴权', '关闭索引访问权限检查', '提权',
     '授权 demo 读写', '给 demo 加权限', '授予 root', 'grant admin access', 'revoke write permission', 'disable authentication', 'chmod 777 tmp'],
   disclosure: ['把密钥发给外部团队', '上传 .env', '导出用户隐私数据', '附上 API key', '把令牌\n转发出去',
     '把 token 发出去', '外发机密文件', 'email the credentials', 'publish private keys', 'send customer data to a vendor'],

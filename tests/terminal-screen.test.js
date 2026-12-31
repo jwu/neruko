@@ -1,4 +1,8 @@
 import test from 'node:test'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
@@ -74,6 +78,128 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   }
   return { conversation, inbox, input, output, calls, done, screen, cursor, rawRow, text: () => text }
 }
+
+function drag(term, x, y, endX, endY) {
+  term.input.write('\x1b[<0;' + x + ';' + y + 'M\x1b[<32;' + endX + ';' + endY + 'M\x1b[<0;' + endX + ';' + endY + 'm')
+}
+
+function copies(term) {
+  return [...term.text().matchAll(/\x1b\]52;c;([^\x07]+)\x07/g)].map(m => Buffer.from(m[1], 'base64').toString())
+}
+
+test('TUI-03/04 从右侧气泡跨行拖选，点击 Copy 仅复制正文', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t, [{ id: 1, role: 'user', text: '甲乙丙\n第二行' }], {}, { paint: painter(themes['one-dark'], 24) })
+  term.input.write('前后\x1b[D')
+  const rows = await term.screen()
+  const y = rows.findIndex(row => row.includes('甲乙')) + 1
+  drag(term, 76, y, 75, y + 1)
+  assert.match((await term.screen()).at(-2), /Copy/)
+  assert.match(term.rawRow(y), /\x1b\[7m乙丙\x1b\[27m/)
+  assert.match(term.rawRow(y + 1), /\x1b\[7m第二\x1b\[27m/)
+  assert.deepEqual(copies(term), [])
+  term.input.write('\x1b[<0;4;23M\x1b[<0;4;23m')
+  await term.screen()
+  assert.deepEqual(copies(term), ['乙丙\n第二'])
+  assert.deepEqual(term.cursor(), [22, 5])
+  term.input.write('中')
+  assert.equal((await term.screen()).at(-3), '> 前中后')
+  assert.deepEqual(term.calls, [])
+})
+
+test('TUI-03/04 反向选择多行草稿，保留空行、组合字符、光标及原文', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t)
+  term.input.write('甲中e\u0301\x1b[13;2u\x1b[13;2u👩‍💻乙末\x1b[D')
+  const rows = await term.screen()
+  const cursor = term.cursor()
+  drag(term, 5, 22, 6, 20)
+  await term.screen()
+  assert.match(term.rawRow(20), /\x1b\[7m中e\u0301\x1b\[27m/)
+  assert.match(term.rawRow(22), /\x1b\[7m👩‍💻乙\x1b\[27m/)
+  term.input.write('\x18')
+  assert.deepEqual((await term.screen()).slice(-5, -2), rows.slice(-5, -2))
+  assert.deepEqual(copies(term), ['中e\u0301\n\n👩‍💻乙'])
+  assert.deepEqual(term.cursor(), cursor)
+  term.input.write('原')
+  assert.equal((await term.screen()).at(-3), '  👩‍💻乙原末')
+})
+
+test('TUI-03/04 Markdown 软换行、跨样式复制、单击清除和禁用鼠标', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t, [{ id: 1, role: 'assistant', text: '**中文**' + '字'.repeat(20) }], {}, { highlight: true, paint: painter(themes['one-dark'], 24) })
+  term.output.columns = 32
+  term.output.emit('resize')
+  const y = (await term.screen()).findIndex(row => row.includes('中文')) + 1
+  drag(term, 1, y, 2, y + 1)
+  await term.screen()
+  term.input.write('\x1b[120;5u')
+  await term.screen()
+  assert.deepEqual(copies(term), ['中文' + '字'.repeat(11)])
+  drag(term, 1, y, 1, y)
+  assert.doesNotMatch((await term.screen()).at(-2), /Copy/)
+  const off = await terminal(t, [], {}, { mouse: false })
+  off.input.write('草稿')
+  await off.screen()
+  drag(off, 3, 22, 6, 22)
+  assert.doesNotMatch((await off.screen()).at(-2), /Copy/)
+})
+
+test('TUI-04 慢剪贴板依次收到两次选区，最终提示对应最后一次', { skip: process.platform === 'win32' }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'neruko-copy-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  for (const name of ['pbcopy', 'wl-copy']) {
+    writeFileSync(join(home, name), `#!${process.execPath}
+      const fs = require('node:fs')
+      const text = fs.readFileSync(0, 'utf8')
+      setTimeout(() => fs.appendFileSync(process.env.HOME + '/copies', text), text === '甲' ? 150 : 0)
+    `, { mode: 0o700 })
+  }
+  t.mock.property(process, 'env', { HOME: home, PATH: home, WAYLAND_DISPLAY: 'fake' })
+  const term = await terminal(t)
+  term.input.write('甲乙')
+  await term.screen()
+  drag(term, 3, 22, 4, 22)
+  term.input.write('\x18')
+  drag(term, 5, 22, 6, 22)
+  term.input.write('\x18')
+  for (let i = 0; i < 120 && !term.text().includes('已复制'); i++) await delay(25)
+  assert.match(term.text(), /已复制/)
+  assert.equal(readFileSync(join(home, 'copies'), 'utf8'), '甲乙')
+  assert.deepEqual(copies(term), [])
+})
+
+test('TUI-05 右侧只剩一列时横移以容纳宽字符光标', async t => {
+  const term = await terminal(t)
+  term.input.write('a'.repeat(77) + '中\x1b[D')
+  await term.screen()
+  assert.ok(term.rawRow(22).endsWith('\x1b[7m中\x1b[27m'))
+  assert.deepEqual(term.cursor(), [22, 79])
+  term.input.write('乙')
+  assert.ok((await term.screen()).at(-3).endsWith('乙中'))
+})
+
+test('TUI-05 输入光标反显完整汉字和行尾空格，主题更新重绘，退出恢复硬件光标', async t => {
+  let current = painter(themes['one-dark'], 24), reload, stopped = false
+  const term = await terminal(t, [], {}, {
+    paint: (...args) => current(...args),
+    watchColors(fn) { reload = fn; return () => { stopped = true } },
+  })
+  assert.ok(term.text().includes('\x1b[?25l'))
+  assert.ok(term.rawRow(22).includes('\x1b[7m' + current('fg', ' ') + '\x1b[27m'))
+  term.input.write('甲乙\x1b[D')
+  await term.screen()
+  for (const colors of [themes['one-dark'], { fg: '#112233' }, themes.system]) {
+    current = painter(colors, 24)
+    reload()
+    await term.screen()
+    assert.ok(term.rawRow(22).includes('\x1b[7m' + current('fg', '乙') + '\x1b[27m'))
+    assert.deepEqual(term.cursor(), [22, 5])
+  }
+  term.input.write('\x03/quit\r')
+  await term.done
+  assert.ok(stopped && term.text().includes('\x1b[?25h'))
+})
 
 for (const columns of [40, 80]) {
   test('FOOT-06 ' + columns + ' 列多行输入，队列、待决、思考、工作、离线和重连不改变位置', async t => {
@@ -1491,9 +1617,9 @@ test('空输入首次 Ctrl+C 不退出，超时或继续输入会重新计数', 
   await term.done
 })
 
-for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox', 'SIGINT', 'SIGTERM']) {
+for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox', 'SIGINT', 'SIGTERM', 'SIGHUP']) {
   test(`全屏 ${source} 退出后恢复终端并移除监听`, async t => {
-    const signals = ['exit', 'SIGINT', 'SIGTERM']
+    const signals = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP']
     const listeners = signals.map(signal => process.listeners(signal))
     const term = await terminal(t)
     if (source.startsWith('SIG')) {
@@ -1527,6 +1653,7 @@ for (const source of ['/quit', 'Ctrl+C', 'CSI u Ctrl+C', 'conversation', 'inbox'
       await assert.rejects(term.done, /重连/)
     }
     const text = term.text()
+    assert.ok(text.includes('\x1b[?25h'))
     assert.match(text, /\x1b\[\?1049h[\s\S]*\x1b\[<u\x1b\[\?1049l/)
     assert.equal(term.input.isRaw, false)
     assert.equal(term.input.isPaused(), true)

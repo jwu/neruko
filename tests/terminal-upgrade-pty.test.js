@@ -79,6 +79,7 @@ async function fixture(t, mode) {
   const proc = spawn('python3', ['-I', '-c', driver, process.execPath, 'neruko.js', 'chat'], {
     cwd: join(base, 'current'), detached: true,
     env: { PATH: process.env.PATH, HOME: home, NERUKO_HOME: data, TERM: 'xterm-256color',
+      ...(mode === 'selection' && { SSH_TTY: 'test', COLORTERM: 'truecolor' }),
       NODE_OPTIONS: `--require=${home}/probe.cjs` },
   })
   const exit = once(proc, 'close')
@@ -98,6 +99,7 @@ async function fixture(t, mode) {
   }
   await wait('Host aaaaaaa · TUI aaaaaaa')
   return {
+    colors: settings => writeFileSync(join(data, 'terminal.json'), JSON.stringify(settings)),
     wait, send: text => proc.stdin.write(text), offer: () => offer(), finish: () => publish({}),
     starts: () => readFileSync(join(home, 'starts'), 'utf8').trim().split('\n').map(row => row.split(' ')),
     screen: () => output.split('\x1b[?1049h').at(-1),
@@ -116,6 +118,42 @@ async function fixture(t, mode) {
     },
   }
 }
+
+test('TUI-06 全屏 PTY 拖选、Copy 和热切换主题，保持草稿与弹窗隔离', { timeout: 15000 }, async t => {
+  const tty = await fixture(t, 'selection')
+  async function raw(token) {
+    for (let i = 0; i < 120; i++) {
+      if (tty.screen().includes(token)) return
+      await delay(25)
+    }
+    assert.fail('未收到 ' + JSON.stringify(token))
+  }
+  const osc = text => '\x1b]52;c;' + Buffer.from(text).toString('base64') + '\x07'
+  tty.send('甲乙\x1b[13;2u草稿\x1b[D')
+  await tty.wait('草稿')
+  tty.colors({ theme: 'one-dark' })
+  await raw('\x1b[7m\x1b[38;2;171;178;191m稿')
+  tty.colors({ colors: { fg: '#123456' } })
+  await raw('\x1b[7m\x1b[38;2;18;52;86m稿')
+  tty.send('\x1b[<0;3;21M\x1b[<32;6;22M\x1b[<0;6;22m')
+  await tty.wait('Copy')
+  tty.send('\x1b[<0;3;23M\x1b[<0;3;23m')
+  await raw(osc('甲乙\n草稿'))
+  const frame = tty.screen().replace(/\x1b\[[\d;]*m/g, '')
+  const row = [...frame.matchAll(/\x1b\[(\d+);1H\x1b\[2KNeruko: 历史80/g)].at(-1)?.[1]
+  assert.ok(row)
+  tty.send('\x1b[<0;9;' + row + 'M\x1b[<32;14;' + row + 'M\x1b[<0;14;' + row + 'm\x18')
+  await raw(osc('历史80'))
+  tty.offer()
+  await tty.wait('操作确认')
+  tty.send('\x18\x03')
+  await delay(100)
+  assert.equal(tty.screen().split('\x1b]52;c;').length, 3)
+  tty.send('原')
+  await tty.wait('草原稿')
+  tty.send('\x03')
+  await tty.quit()
+})
 
 describe('terminal upgrade on a PTY', { concurrency: true, timeout: 25000 }, () => {
   test('editing and confirmation delay the switch, preserving scroll position and cursor', async t => {

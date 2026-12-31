@@ -1,4 +1,6 @@
 import width from 'string-width'
+import { textSelection } from './terminal-selection.ts'
+import { copyText } from './terminal-clipboard.ts'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
 import { layoutAnswer } from './terminal-highlight.js'
 import { guardDecisionKeys } from './terminal-input.js'
@@ -103,7 +105,7 @@ function bubbleStyle(side, columns, bubbles) {
 }
 
 // Measure the plain text before applying any theme colors.
-export function message(role, text, columns, paint, bubbles = {}, highlight = false) {
+export function message(role, text, columns, paint, bubbles = {}, highlight = false, content) {
   const user = role === 'user'
   const side = user ? 'user' : 'neruko'
   const style = bubbleStyle(side, columns, bubbles)
@@ -130,6 +132,22 @@ export function message(role, text, columns, paint, bubbles = {}, highlight = fa
   // Leave at least one horizontal stroke between the title and the corner.
   const size = rows.reduce((n, row) => Math.max(n, width(row)), Math.max(0, title.length - 1))
   const pad = alignRight ? ' '.repeat(Math.max(0, columns - size - frame)) : ''
+  if (content) {
+    const source = lead + (answer?.source ?? bodyText)
+    let offset = 0
+    for (const [i, row] of rows.entries()) {
+      const skip = Math.max(0, lead.length - offset)
+      if (offset >= lead.length || skip < row.length) {
+        content[heading.length + Number(!!border) + i] = {
+          area: 'chat', text: row.slice(skip),
+          left: pad.length + (border ? 2 : width(left)) + width(row.slice(0, skip)),
+          continuation: offset > lead.length && source[offset - 1] !== '\n',
+        }
+      }
+      offset += row.length
+      if (source[offset] === '\n') offset++
+    }
+  }
   if (!user && highlight) colorRows(rows, answer, lead, paint)
   if (inline && rows[0].startsWith(label)) {
     rows[0] = paint(side, label) + rows[0].slice(label.length)
@@ -160,12 +178,13 @@ function draftRow(text, offset, columns, prefix) {
   let before = '', after = ''
   const left = clean(text.slice(0, offset))
   const right = clean(text.slice(offset))
-  if (width(left) < room) before = left
+  const cells = Math.max(1, width(graphemes.segment(right).containing(0)?.segment ?? ' '))
+  if (width(left) + cells <= room) before = left
   else {
     let used = 0
     for (const { segment } of Array.from(graphemes.segment(left)).reverse()) {
       used += width(segment)
-      if (used >= room) break
+      if (used + cells > room) break
       before = segment + before
     }
   }
@@ -176,7 +195,8 @@ function draftRow(text, offset, columns, prefix) {
     if (used > columns) break
     after += segment
   }
-  return { line: prefix + before + after, cursor }
+  return { line: prefix + before + after, cursor, glyph: graphemes.segment(after).containing(0)?.segment, index: prefix.length + before.length,
+    content: { area: 'draft', left: width(prefix), text: before + after } }
 }
 
 function draft(rl, columns, height, paint) {
@@ -187,14 +207,16 @@ function draft(rl, columns, height, paint) {
   const capacity = Math.max(1, Math.floor(height / 2))
   const start = Math.max(0, Math.min(active, rows.length - capacity))
   const lines = []
-  let cursor
+  const content = []
+  let cursor, glyph, index
   for (let i = start; i < Math.min(rows.length, start + capacity); i++) {
     const prefix = columns <= 2 ? '' : i === 0 ? paint('user', '>') + ' ' : '  '
     const row = draftRow(rows[i], i === active ? offset : 0, columns, prefix)
     lines.push(row.line)
-    if (i === active) cursor = row.cursor
+    content.push(row.content)
+    if (i === active) ({ cursor, glyph, index } = row)
   }
-  return { lines, cursor, row: active - start }
+  return { lines, cursor, glyph, index, content, row: active - start }
 }
 
 // The Host only reports whether a run is active and whether text is available.
@@ -267,6 +289,36 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
   const scroll = transcriptScroll()
+  const selection = textSelection()
+  let historyContent = [], copyRow, copyTimer, copyStatus = '', copying = false, stopColors
+  let nextCopy
+  async function copy() {
+    if (!selection.text) return
+    nextCopy = selection.text
+    if (copying) return
+    copying = true
+    clearTimeout(copyTimer)
+    while (nextCopy && !closed) {
+      const text = nextCopy
+      nextCopy = undefined
+      let status
+      try {
+        const result = await copyText(text, {
+          isTTY: output.isTTY,
+          write(data) { if (!closed) return output.write(data) },
+        })
+        status = result === 'local' ? '已复制' : '已发送 OSC 52'
+      } catch {
+        status = '复制失败'
+      }
+      if (!closed && !nextCopy && selection.text === text) {
+        copyStatus = status
+        refresh()
+        copyTimer = setTimeout(() => { copyStatus = ''; refresh() }, 1800)
+      }
+    }
+    copying = false
+  }
   const activity = activityIndicator(rl, refresh, true)
   let view = conversation.value
   let pending = inbox.value.length
@@ -282,6 +334,12 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   function retryKey(_, key) {
     if (decision?.busy || rl.input.isPasting?.() || rl.input.restoring) return
     const sequence = key.sequence
+    if (selection.text && (sequence === '\x18' || sequence === '\x1b[120;5u')) {
+      Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
+      void copy()
+      return
+    }
+    selection.clear()
     if (restoringDraft && ['\r', '\n', '\x1b[13u'].includes(sequence)) {
       Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
       return
@@ -369,6 +427,18 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
 
   function rebuild(columns) {
     const marks = []
+    historyContent = []
+    function appendMessage(role, text, id) {
+      let block = cache.get(id)
+      if (!block) {
+        const content = []
+        const lines = message(role, text, columns, paint, bubbles, highlight, content)
+        block = { lines, content }
+      }
+      if (id !== undefined) visible.set(id, block)
+      block.content.forEach((row, i) => { historyContent[rows.length + i] = row })
+      append(block.lines)
+    }
     positions.clear()
     // The header must not disappear when the scrollbar takes the last column.
     const rows = header(pending).split('\n').filter(line => width(line) <= (output.columns || 80))
@@ -393,14 +463,12 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       // Reuse the preceding message's trailing gap, including across history pages.
       if (user && framedUser && rows.at(-1) !== '') rows.push('')
       marks.push({ row: rows.length, id: entry.id, user })
-      const lines = cache.get(entry.id) ?? message(entry.role, entry.text, columns, paint, bubbles, highlight)
-      visible.set(entry.id, lines)
-      append(lines)
+      appendMessage(entry.role, entry.text, entry.id)
       if (!user || framedUser) rows.push('')
     }
     cache = visible
     replyRow = rows.length
-    if (view.running && view.partial) append(message('assistant', view.partial, columns, paint, bubbles, highlight))
+    if (view.running && view.partial) appendMessage('assistant', view.partial)
     if (view.failed) append(wrap('本次回答失败。', columns).map(row => paint('error', row)))
     // A long live preview must not push a command result out of sight.
     appendNotices(last)
@@ -479,6 +547,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
     const { start, thumb, size, following } = scroll.layout(history.length, room)
     const lines = history.slice(start, start + room)
+    const content = historyContent.slice(start, start + room)
     const bottomRow = room + gap
     while (lines.length < bottomRow) lines.push('')
     if (face) {
@@ -486,6 +555,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const target = Math.max(0, Math.min(replyRow - start, room))
       const row = lift ? bottomRow - Math.round((bottomRow - target) * step / 4) : active ? target : bottomRow
       const trail = suffix ? paint('info', suffix) : ''
+      content.splice(row, 0, undefined)
       lines.splice(row, 0, paint(active ? 'info' : 'neruko', face) + trail)
     }
     if (scrollbar) {
@@ -557,7 +627,27 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     lines.push(input.lines[0])
     decision?.overlay(lines, columns, room)
     lines.push(...input.lines.slice(1))
-    if (height >= 3 && !borrowRule) lines.push(paint('info', '─'.repeat(columns)))
+    input.content.forEach((row, i) => { content[lines.length - input.content.length + i] = row })
+    if (decision?.busy) selection.clear()
+    selection.paint(lines, content)
+    const cursor = input.cursor + 1
+    if (!selection.text) {
+      const line = lines[cursorRow - 1]
+      const block = '\x1b[7m' + paint('fg', input.glyph ?? ' ') + '\x1b[27m'
+      lines[cursorRow - 1] = input.glyph
+        ? line.slice(0, input.index) + block + line.slice(input.index + input.glyph.length)
+        : line + `\x1b[${cursor}G` + block
+    }
+    copyRow = undefined
+    if (height >= 3 && !borrowRule) {
+      let label = ''
+      if (selection.text && columns >= 4) {
+        copyRow = lines.length + 1
+        label = columns >= 17 ? '[ Copy ] Ctrl+X ' : columns >= 8 ? '[ Copy ]' : 'Copy'
+      }
+      if (copyStatus && !decision?.busy && width(label + copyStatus) <= columns) label += copyStatus
+      lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
+    }
     if (height >= 2) {
       const failedSend = decision?.warning ? decision.retry : deliveryError?.line
       const state = failedSend && !inFlight && !view.running ? { ...view, failed: true } : view
@@ -593,6 +683,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     refresh()
   }
   function resize() {
+    selection.clear()
+    copyRow = undefined
     decision?.resize()
     previous = []
     cache.clear()
@@ -635,7 +727,22 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
     const columns = output.columns || 80
     const { room } = viewport(columns, output.rows || 24)
-    if (event.type === 'press' && !scrollbar) return
+    if (event.type === 'press' && selection.text && event.y === copyRow && event.x <= Math.min(8, columns)) {
+      void copy()
+      return
+    }
+    if (['press', 'drag', 'release'].includes(event.type)) {
+      if (event.type === 'press') {
+        copyStatus = ''
+        selection.clear()
+        refresh()
+      }
+      if (!(event.type === 'press' && scrollbar && event.x === columns && event.y <= room) &&
+          selection.pointer(event.type, event.x - 1, event.y - 1)) return refresh()
+    } else if (selection.active) {
+      selection.clear()
+      refresh()
+    }
     const moved = scroll.move(event, history.length, room, columns, typeof view.before === 'string')
     if (!moved) return
     restore = undefined
@@ -667,6 +774,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   function close() {
     if (closed) return
     closed = true
+    stopColors?.()
+    clearTimeout(copyTimer)
     clearImmediate(scheduled)
     animate(false)
     gaze.stop()
@@ -683,16 +792,18 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     process.off('exit', close)
     process.off('SIGINT', terminate)
     process.off('SIGTERM', terminate)
+    process.off('SIGHUP', terminate)
     if (mouse) output.write('\x1b[?1006l\x1b[?1002l\x1b[?1000l')
     if (decision && !switching) output.write('\x1b[?2004l')
-    output.write('\x1b[<u\x1b[?1049l')
+    output.write('\x1b[?25h\x1b[<u\x1b[?1049l')
   }
   // Push disambiguation only in the alternate screen, then pop it on exit.
-  output.write('\x1b[?1049h\x1b[>1u\x1b[2J')
+  output.write('\x1b[?1049h\x1b[>1u\x1b[?25l\x1b[2J')
   if (mouse) output.write('\x1b[?1000h\x1b[?1002h\x1b[?1006h')
   process.once('exit', close)
   process.once('SIGINT', terminate)
   process.once('SIGTERM', terminate)
+  process.once('SIGHUP', terminate)
   rl.once('close', close)
   if (characters) {
     rl.input.once('graphics', enableGraphics)
@@ -782,7 +893,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const { host, update: target } = versions.value
       if (!target || target !== host || target === update.blocked || closed || rl.closed ||
           loading || held || restore || submitted || view.offline || view.running || view.partial || view.queued ||
-          options.activity.busy || deliveryError?.line || decision?.busy || rl.input.isPasting?.() || performance.now() - idleSince < 2000) return
+          copying || selection.active || options.activity.busy || deliveryError?.line || decision?.busy || rl.input.isPasting?.() || performance.now() - idleSince < 2000) return
       const state = { draft: rl.line, cursor: rl.cursor, anchor: scroll.snapshot(), notices }
       switching = update.request(target, state)
       if (switching) rl.close()
@@ -793,6 +904,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       rl.input.off('scroll', touched)
     })
   }
+  stopColors = theme.watchColors?.(() => { cache.clear(); invalidate() })
   draw()
   return text => {
     if (closed) return

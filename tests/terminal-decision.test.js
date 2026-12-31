@@ -578,7 +578,7 @@ test('窄屏完整翻阅正文，转义控制字符，过小窗口禁决', async
   Object.assign(s.output, { columns: 16, rows: 7 })
   s.output.emit('resize')
   let page = await s.show(open), all = page
-  assert.deepEqual(page.split('\n').slice(-2), ['> ', '● Ready'])
+  assert.deepEqual(page.split('\n').slice(-2), ['> \x1b[7m \x1b[27m', '● Ready'])
   for (let i = 0; i < 80 && !page.includes('末尾'); i++) {
     page = await s.show('\x1b[6~')
     all += '\n' + page

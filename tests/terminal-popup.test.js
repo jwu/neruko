@@ -38,7 +38,7 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   await setImmediate()
   const before = rows.map(plain)
   assert.ok(before.includes('Neruko: 已找到项目。'))
-  assert.equal(before.at(-3), '> 继续核对')
+  assert.equal(before.at(-3), '> 继续核对 ') // The reverse-video cursor occupies the last cell.
   assert.equal(before.at(-1), '● Ready')
   const paint = painter(colors, 24)
   assert.equal(rows.at(-1), paint('added', '●') + paint('muted', ' Ready'))
@@ -47,7 +47,7 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   const lines = rows.map((line, i) => {
     // A tall popup can overpaint an existing chat row at an absolute column.
     const overlay = /^(.*)\x1b\[(\d+)G(.*)$/.exec(line)
-    if (!overlay) return plain(line)
+    if (!overlay || i === rows.length - 3) return plain(line)
     assert.equal(plain(overlay[1]), before[i])
     return ' '.repeat(Number(overlay[2]) - 1) + plain(overlay[3])
   })

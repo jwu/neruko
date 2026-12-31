@@ -7,6 +7,7 @@
 | [neruko.js](../neruko.js) | 兼容原来的 Node 启动命令，只加载 CLI |
 | [src/cli.js](../src/cli.js) | 选择启动方式，连接或启动 Host，分派独立事件进程 |
 | [src/terminal-input.js](../src/terminal-input.js)、[src/terminal-scroll.js](../src/terminal-scroll.js) | 前者分离鼠标报告和导航按键，后者跟踪消息位置、滚动条和自动跟随状态 |
+| [src/terminal-selection.ts](../src/terminal-selection.ts)、[src/terminal-clipboard.ts](../src/terminal-clipboard.ts) | 按可见正文和草稿的字素范围绘制选区，显式复制时使用系统剪贴板工具或 OSC 52 |
 | [src/terminal-avatar.js](../src/terminal-avatar.js) | 将[趴姿原画](../assets/neruko-perch.json)绘制为透明像素动画，图片协议不可用时用四行前景字符代替 |
 | [src/terminal-highlight.js](../src/terminal-highlight.js) | 识别全屏回答中的 Markdown 和代码，生成显示文本和样式范围，保留对话原文 |
 | [src/terminal-table.js](../src/terminal-table.js) | 按终端显示宽度对齐表格、折行，关闭高亮时仍排版表格。见[表格测试](../tests/terminal-table.test.js) |

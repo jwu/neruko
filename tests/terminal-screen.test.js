@@ -678,7 +678,8 @@ test('全屏翻页查看历史再回到最新记录，输入保持不变', async
 const plainLeft = { user: 'plain', userAlign: 'left' }
 
 for (const columns of [40, 80]) {
-  test(`TUI-18 ${columns} 列仅聊天末列悬停显示主题轨道，滚动、刷新和失焦不唤起`, async t => {
+  test(`TUI-18 ${columns} 列滚动显示细条，悬停放大，移开或停滚一秒后隐藏`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const entries = Array.from({ length: 250 }, (_, id) => ({ id, role: 'user', text: '消息 ' + id }))
     const paint = painter(themes['one-dark'], 24)
     const term = await terminal(t, entries, plainLeft, { paint })
@@ -689,24 +690,42 @@ for (const columns of [40, 80]) {
       await term.screen()
       return Array.from({ length: 19 }, (_, i) => term.rawRow(i + 1).split(`\x1b[${columns}G`)[1] ?? '')
     }
+    const thin = paint('fg', '┃'), wide = paint('fg', '█'), track = paint('muted', '│')
+    const tail = handle => [...Array(17).fill(track), handle, handle]
+    const tick = ms => t.mock.timers.tick(ms)
     assert.equal((await cells()).join(''), '')
-    term.input.write(`\x1b[<64;${columns};3M`)
     term.conversation.push({ entries, running: true, partial: '新消息' })
+    assert.equal((await cells()).join(''), '')
+    term.input.write('\x1b[<64;5;3M')
+    assert.deepEqual(await cells(), tail(thin))
+    tick(700)
+    term.input.write('\x1b[<64;5;3M')
+    tick(650)
+    term.conversation.push({ entries, running: true, partial: '流式追加' })
+    move(8)
+    tick(349)
+    assert.deepEqual(await cells(), tail(thin))
+    tick(1)
     assert.equal((await cells()).join(''), '')
     term.input.write('\x1b[1;5F')
     const before = await term.screen()
+    assert.deepEqual(await cells(), tail(thin))
     move(columns)
-    assert.deepEqual(await cells(), [...Array(17).fill(paint('muted', '│')), ...Array(2).fill(paint('fg', '█'))])
+    tick(1500)
+    assert.deepEqual(await cells(), tail(wide))
     assert.deepEqual(await term.screen(), before)
     for (const button of [1, 2]) {
       term.input.write(`\x1b[<${button};${columns};3M\x1b[<${button + 32};${columns - 1};3M\x1b[<${button};${columns - 1};3m`)
-      assert.equal((await cells()).join(''), '')
+      assert.deepEqual(await cells(), tail(thin))
       assert.deepEqual(await term.screen(), before)
       assert.deepEqual(copies(term), [])
       move(columns)
       await cells()
     }
     move(columns, 20)
+    tick(999)
+    assert.deepEqual(await cells(), tail(thin))
+    tick(1)
     assert.equal((await cells()).join(''), '')
     move(columns)
     await cells()
@@ -714,6 +733,8 @@ for (const columns of [40, 80]) {
     assert.equal((await cells()).join(''), '')
     // A terminal forwarding only button motion cannot report a later departure.
     term.input.write(`\x1b[<0;${columns};1M\x1b[<0;${columns};1m`)
+    assert.deepEqual(await cells(), [thin, thin, ...Array(17).fill(track)])
+    tick(1000)
     assert.equal((await cells()).join(''), '')
     assert.notEqual((await term.screen())[0], before[0])
     move(columns)
@@ -739,7 +760,7 @@ test('TUI-19 拖选到最右列不接管手势，悬停和移开保留反显与�
   assert.match(term.rawRow(bottom), /\x1b\[7m右侧文字\x1b\[27m\x1b\[80G█/)
   term.input.write('\x1b[<35;79;8M')
   await term.screen()
-  assert.doesNotMatch(term.rawRow(bottom), /█/)
+  assert.match(term.rawRow(bottom), /\x1b\[80G┃/)
   term.input.write('\x03')
   await term.screen()
   assert.deepEqual(copies(term), ['右侧文字', '右侧文字'])

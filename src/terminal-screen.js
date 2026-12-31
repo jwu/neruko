@@ -362,12 +362,32 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let pending = inbox.value.length
   let previous = [], history = [], scheduled, closed = false, scrollbar = false
   // Reserve the gutter on overflow, independently of pointer visibility.
-  let trackRows = 0, hoverRow = 0, hoverBeforeDrag = false
+  let trackRows = 0, hoverRow = 0, hoverBeforeDrag = false, hideTimer
+  function stopHide() {
+    clearTimeout(hideTimer)
+    hideTimer = undefined
+  }
+  // The timer itself represents the thin, transient thumb. Only user
+  // navigation and leaving the active thumb start a new countdown.
+  function showThin() {
+    if (!trackRows || hoverRow) return
+    stopHide()
+    hideTimer = setTimeout(() => {
+      hideTimer = undefined
+      refresh()
+    }, 1000)
+    hideTimer.unref?.()
+  }
   function hover(row) {
-    if (Boolean(row) !== Boolean(hoverRow)) refresh()
+    const changed = Boolean(row) !== Boolean(hoverRow)
     hoverRow = row
+    if (!changed) return
+    if (row) stopHide()
+    else showThin()
+    refresh()
   }
   function resetTrack() {
+    stopHide()
     trackRows = hoverRow = 0
     hoverBeforeDrag = false
     scroll.cancelDrag()
@@ -641,14 +661,16 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       content.splice(row, 0, label ? [{ left: width(face) - width(label), text: label }] : undefined)
       lines.splice(row, 0, paint(active ? 'info' : 'neruko', face) + trail)
     }
-    if (!scrollbar || decision?.busy || !mouse) resetTrack()
+    if (!scrollbar || decision?.busy) resetTrack()
     else {
       trackRows = room
-      if (hoverRow > room) hoverRow = 0
+      if (hoverRow > room && !scroll.dragging) hover(0)
     }
-    if (hoverRow) {
+    if (hoverRow || hideTimer) {
+      const handle = paint('fg', hoverRow ? '█' : '┃')
+      const track = paint('muted', '│')
       for (let i = 0; i < room; i++) {
-        const cell = i >= thumb && i < thumb + size ? paint('fg', '█') : paint('muted', '│')
+        const cell = i >= thumb && i < thumb + size ? handle : track
         if (width(lines[i]) < columns) lines[i] += `\x1b[${columns}G` + cell
       }
     }
@@ -837,12 +859,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (closed || rl.closed || !mouse || rl.input.isPasting?.()) return
     if (event.type === 'blur') {
       if (selection.dragging) selection.clear()
-      scroll.cancelDrag()
-      hoverRow = 0
+      resetTrack()
       return refresh()
     }
     if (event.type === 'otherButton') {
-      if (!trackHit(event)) hover(0)
+      if (!scroll.dragging && !trackHit(event)) hover(0)
       return
     }
     scroll.cancelDrag()
@@ -852,12 +873,13 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (closed || rl.input.isPasting?.() || (!mouse && event.x !== undefined)) return
     const columns = output.columns || 80
     const onTrack = trackHit(event)
-    if (event.x !== undefined && !onTrack) hover(0)
+    if (event.x !== undefined && !onTrack && !scroll.dragging) hover(0)
     const pointer = ['press', 'drag', 'release'].includes(event.type)
     if (pointer && (!Number.isSafeInteger(event.x) || !Number.isSafeInteger(event.y) ||
         event.x < 1 || event.x > columns || event.y < 1 || event.y > (output.rows || 24))) {
       selection.clear()
       scroll.cancelDrag()
+      hover(0)
       return refresh()
     }
     if (selection.layer !== decision?.layer) return
@@ -877,10 +899,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         hover(onTrack ? event.y : 0)
         selection.clear()
         refresh()
-      } else if (scroll.dragging) {
-        // Keep the grab outside the gutter. Without motion reports, release
-        // must hide the bar because there may never be a leave event.
-        hover(onTrack && (event.type === 'drag' || hoverBeforeDrag) ? event.y : 0)
+      } else if (scroll.dragging && event.type === 'release') {
+        // A captured thumb stays wide outside the gutter until release.
+        // Button-only terminals cannot report a later departure.
+        hover(onTrack && hoverBeforeDrag ? event.y : 0)
       }
       if (!(event.type === 'press' && onTrack) && selection.pointer(event.type, event.x - 1, event.y - 1)) {
         if (event.type === 'release' && selection.text.trim()) void copy()
@@ -893,6 +915,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (decision?.busy || (event.type === 'press' && !onTrack)) return
     const moved = scroll.move(event, history.length, room, columns, typeof view.before === 'string')
     if (!moved) return
+    if (moved.changed) showThin()
     restore = undefined
     nearTop = moved.nearTop
     if (nearTop) loadEarlier()
@@ -922,6 +945,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   function close() {
     if (closed) return
     closed = true
+    stopHide()
     stopColors?.()
     dismissCopy()
     copies.length = 0

@@ -30,7 +30,7 @@ async function terminal(t, rows, entries = [], initial = [], columns = 100) {
     text += chunk
     for (const [, row, line] of String(chunk).replace(/\x1b\[[\d;]*m/g, '').matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g)) {
       // A modal can cover an occupied row. Keep its text and ignore the scrollbar.
-      lines[row - 1] = line.replace(/\x1b\[\d+G┃/g, '').split(/\x1b\[\d+G/).at(-1)
+      lines[row - 1] = line.replace(/\x1b\[\d+G[┃│█]$/, '').split(/\x1b\[\d+G/).at(-1)
     }
   })
   t.mock.getter(process, 'stdin', () => input)

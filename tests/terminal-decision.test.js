@@ -434,7 +434,10 @@ test('POP-04 上翻历史中弹窗居中，保留两侧、页外内容、草稿�
     String(i).padStart(3, '0') + 'x'.repeat(68) + 'right').join('\n') }]
   s.conversation.update({ entries })
   await s.show('中间草稿' + left)
-  const before = (await s.show('\x1b[5~')).split('\n')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await s.show('\x1b[5~')
+  t.mock.timers.tick(1000) // Compare the idle background on both sides of the modal.
+  const before = (await s.show()).split('\n')
   assert.match(before.at(-4), /Ctrl\+End/)
   const cursor = () => s.frame().match(/\x1b\[\d+;\d+H$/)?.[0]
   const position = cursor()
@@ -476,7 +479,10 @@ test('POP-04 Ctrl+G 和关闭同帧的导航不改变临界高度的上翻位置
   const entries = Array.from({ length: 11 }, (_, i) => ({ id: i, role: 'assistant', text: '记录' + i }))
   s.conversation.update({ entries })
   await s.show('保留输入' + left)
-  const before = (await s.show('\x1b[1;5H')).split('\n')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await s.show('\x1b[1;5H')
+  t.mock.timers.tick(1000)
+  const before = (await s.show()).split('\n')
   assert.match(before[1], /记录0/)
   assert.match(before.at(-4), /Ctrl\+G.*Ctrl\+End/)
   await s.show(open)

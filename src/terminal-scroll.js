@@ -61,7 +61,7 @@ export function transcriptScroll() {
     const nearTop = upward && target <= Math.min(3, page)
     pinned = upward && ((pinned && target > bottom) || (!bottom && canLoad && marks.length > 0))
     top = pinned || (bottom && target < bottom) ? Math.max(0, target) : null
-    return { nearTop }
+    return { nearTop, changed: (top ?? bottom) !== start }
   }
 
   return {

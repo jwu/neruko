@@ -13,6 +13,7 @@ import { agentChannel, connect, endpoint } from '../src/local.js'
 
 async function sandbox(t) {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-notify-'))
+  t.mock.property(process, 'env', { ...process.env, NERUKO_MODELS: join(dir, 'missing.json') })
   let client, done
   async function start() {
     const ready = Promise.withResolvers()
@@ -31,7 +32,7 @@ async function sandbox(t) {
     try { if (client) await stop() }
     finally { rmSync(dir, { recursive: true, force: true }) }
   })
-  async function lead(project) {
+  async function lead(project, capture) {
     const socket = createConnection(endpoint(dir, { name: 'agents' }))
     await once(socket, 'connect')
     const ready = Promise.withResolvers(), received = []
@@ -40,6 +41,7 @@ async function sandbox(t) {
       received.push(frame.message)
       write({ type: 'ack', id: frame.id })
     })
+    capture?.(write)
     write({ type: 'hello', project, cwd: dir, sessionId: project })
     await client.call('adopt', { project, address: await ready.promise })
     return received
@@ -140,7 +142,8 @@ test('独立进程写入后主动推送，确认按通知编号生效，重连�
 
 test('已答待决不重播，无编号重复结果不能完成下一项，直连回执不能冒用其他编号', async t => {
   const { client, lead } = await sandbox(t)
-  await lead('demo')
+  let direct
+  await lead('demo', write => { direct = write })
   const watch = await client.watchNotifications()
   const sent = await client.call('send', { project: 'demo', text: '[A-01] 改色' })
   await report(client, 'demo', '配色修改完成。')
@@ -155,7 +158,7 @@ test('已答待决不重播，无编号重复结果不能完成下一项，直�
   await client.call('reply', { id: decision, body: '保留' })
   await t.waitFor(() => assert.equal(watch.value.length, 1))
   assert.deepEqual((await client.watchNotifications()).value, watch.value)
-  await report(client, 'demo', `[直连 ${other.id}] [C-03] 布局验证通过。`)
+  direct({ type: 'report', id: other.id, message: '[C-03] 布局验证通过。' })
   await t.waitFor(() => assert.equal(watch.value[1]?.taskId, 'C-03'))
   await report(client, 'demo', '已完成。')
   await t.waitFor(() => assert.equal(watch.value[2]?.taskId, 'B-02'))

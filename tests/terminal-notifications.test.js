@@ -57,6 +57,34 @@ async function terminal(t, rows, entries = [], initial = []) {
     disconnect: () => update({ status: 'disconnected' }) }
 }
 
+test('EVT-04 慢验收与待决只展示一次，明确开发未部署，保留多行草稿', async t => {
+  const term = await terminal(t, 24)
+  term.input.write('前后\x1b[13;2u草稿\x1b[D')
+  await tick()
+  const item = { ...report(1), reviewed: true, deployment: 'not_deployed', summary: '候选通过' }
+  term.notices.push([item])
+  await tick()
+  term.notices.push([item])
+  await tick()
+  assert.match(term.text(), /Neruko 验收 · 已完成 · 未部署/)
+  assert.equal(term.text().split('候选通过').length, 2)
+  term.input.write('原')
+  await tick()
+  assert.equal(term.lines.at(-4), '> 前后')
+  assert.equal(term.lines.at(-3), '  草原稿')
+  assert.deepEqual(term.calls, [])
+})
+
+test('EVT-04 逐行模式等候验收期间不重复提示待决', async t => {
+  const term = await terminal(t)
+  term.connect(term.client, [{ id: 5, taskEvent: true }])
+  await tick()
+  term.notices.push([{ ...report(1, 'decision'), reviewed: true, summary: '确定验收设备' }])
+  await tick()
+  assert.doesNotMatch(term.text(), /新增 1 件待决/)
+  assert.match(term.text(), /待决.*确定验收设备/)
+})
+
 test('逐行显示同类 #5 #6、阻塞、失败和决策，保留草稿插入点，待决不重复提醒', async t => {
   const term = await terminal(t, undefined, [], [report(1), report(2)])
   assert.match(term.text(), /#5.*候选1.*\n.*#6.*候选2/)

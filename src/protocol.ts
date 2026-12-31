@@ -16,6 +16,7 @@ export type Report = {
   kind: 'info' | 'ask'
   body: string
   reply: string | null
+  taskEvent?: boolean
   created: string
 }
 export type NotificationView = {
@@ -25,6 +26,8 @@ export type NotificationView = {
   taskId: string
   status: 'completed' | 'failed' | 'blocked' | 'decision'
   summary: string
+  reviewed?: boolean
+  deployment?: 'unknown' | 'not_deployed' | 'deployed'
 }
 
 type Location = { machine: string, cwd: string }

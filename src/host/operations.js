@@ -74,9 +74,10 @@ export function operations(dir, box, { preview = false, link } = {}) {
   }
   async function send(input, deliver) {
     const cursor = box.notifications.watermark()
+    const bindingVersion = input.bindingVersion ?? box.events.binding(input.project)
     const result = await deliver()
     if (result?.sent) {
-      try { box.notifications.track(input, result, cursor) }
+      try { box.notifications.track({ ...input, bindingVersion }, result, cursor) }
       catch { console.error('消息已发出，任务跟踪保存失败') }
     }
     return result
@@ -136,7 +137,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
   async function invoke(method, run, input) {
     try { return await run(input) } catch (error) {
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
-      if (error instanceof OperationError) throw error
+      if (error instanceof OperationError || (method === 'report' && error.code === 'invalid_input')) throw error
       if (error instanceof ProjectError && error.code === 'outcome_unknown')
         throw new OperationError(error.code, `${error.message}（${error.id}）`)
       if (error instanceof ProjectError) throw invalid(error.message)

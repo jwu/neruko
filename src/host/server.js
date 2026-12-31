@@ -121,7 +121,13 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
       throw error
     }
     if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) unlinkSync(path)
-    if (!preview) link = await openAgentLink(dir, { report: event => host.agentReport(event) })
+    if (!preview) link = await openAgentLink(dir, { report(event) {
+      // ack and report can share a socket read. Let the send promise persist
+      // the receipt before resolving the event's original task.
+      setImmediate(() => {
+        try { host.agentReport(event) } catch { console.error('直连回报未收录，请核对任务编号和项目绑定') }
+      })
+    } })
     host = runtime(dir, { preview, link })
     if (!temporary) host.start(true)
     server.listen(path)

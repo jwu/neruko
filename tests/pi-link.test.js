@@ -57,7 +57,7 @@ async function setup(t) {
   const first = accept()
   handlers.session_start({}, { cwd: '/demo', sessionManager: { getSessionId: () => 'test-session' } })
   const report = (id, message) => tools.neruko_report.execute('call', { id, message })
-  return { ...await first, handlers, queue, report, accept }
+  return { ...await first, handlers, queue, report, accept, tool: tools.neruko_report }
 }
 
 test('Pi 排队后确认，独立回报指定请求一次，不转发私人回答', { timeout: 5000 }, async t => {
@@ -83,6 +83,26 @@ test('Pi 排队后确认，独立回报指定请求一次，不转发私人回�
     await assert.rejects(report(id, '重复'))
     assert.deepEqual(await read(), { type: 'report', id, message: '已完成' })
   }
+})
+
+test('Pi 结构化回报沿用请求编号，拒绝伪造字段且允许纠正后重试', { timeout: 5000 }, async t => {
+  const { socket, read, tool } = await setup(t)
+  const a = request()
+  socket.write(line(ready()) + line(a))
+  assert.deepEqual(await read(), { type: 'ack', id: a.id })
+  const schema = tool.parameters.properties.event
+  assert.equal(schema.additionalProperties, false)
+  assert.equal(schema.properties.taskId, undefined)
+  const event = { eventId: 'decision-1', kind: 'ask', result: '是否切换？', options: ['立即', '稍后'] }
+  const send = input => tool.execute('call', { id: a.id, ...input })
+  for (const fields of [{ taskId: randomUUID() }, { source: 'cli' }, { sequence: 0 }])
+    await assert.rejects(send({ event: { ...event, ...fields } }))
+  await assert.rejects(send({ event, message: '私人内容' }))
+  await send({ event })
+  const { message, ...frame } = await read()
+  assert.deepEqual(frame, { type: 'report', id: a.id })
+  assert.deepEqual(JSON.parse(message), { taskId: a.id, ...event })
+  await assert.rejects(send({ event }))
 })
 
 test('握手前的消息不能排队或确认', { timeout: 5000 }, async t => {

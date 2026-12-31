@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 初始化其他项目、整理跨仓经验或更新 Lead 模板 | [模板归属](specs/templates.md) | [模板维护](workflows/templates.md) |
 | 编写或复核规范、工作流、角色与入口 | [书写规范](specs/authoring.md)、[文风](specs/writing/style.md) | [维护与走查](workflows/authoring.md) |
+| 记录设计决策、随实现更新开发文档 | [设计文档与开发文档](specs/authoring.md#设计文档与开发文档) | [从需求到交付](workflows/change.md)、[验证](workflows/verify.md) |
 | 设计新功能、配置项与扩展方式 | [核心原则](ROADMAP.md#核心原则)、[配置与扩展](specs/layout.md#配置与扩展) | [从需求到交付](workflows/change.md) |
 | 设计 TUI、App、WebUI 与核心接口 | [多端分层](specs/layout.md#多端分层) | [验证](workflows/verify.md) |
 | 新增模块、调整目录或入口 | [代码布局](specs/layout.md) | [验证](workflows/verify.md) |
@@ -16,6 +17,7 @@
 | 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
 | 设计多位 Lead 和跨用户协作 | [协作设计目标](ROADMAP.md#协作设计目标)、[本机信任范围](specs/authorization.md#本机信任范围) | [从需求到交付](workflows/change.md) |
 | 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |
+| 任务事件 | [任务事件设计](specs/task-events.md) | [任务事件开发](workflows/task-events.md) |
 | 订阅、事件、收件箱与提醒 | [事件与时间](specs/events.md) | [验证](workflows/verify.md) |
 | 更新或回退本机 Host | [权限与数据](specs/authorization.md) | [部署流程](workflows/deploy.md) |
 | Neruko 向自己的研发 Lead 提需求 | [权限与数据](specs/authorization.md) | [自用演练](workflows/dogfood.md) |

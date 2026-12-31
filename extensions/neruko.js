@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { isAbsolute } from 'node:path'
 import { validProjectName } from '../src/core/projects.js'
+import { eventProperties, parseTaskEvent } from '../src/core/task-event.ts'
 import { agentChannel, endpoint } from '../src/local.js'
 
 const text = value => typeof value === 'string' && value.trim() && !value.includes('\0')
@@ -65,8 +66,14 @@ function start(pi, ctx, project, directory) {
   }
   connect()
   return {
-    report(id, message) {
+    report(id, message, event) {
       if (!pending.has(id)) throw Error('该请求不存在、已回报或连接已失效')
+      if (event !== undefined) {
+        if (message !== undefined || !event || typeof event !== 'object' || Array.isArray(event) || Object.hasOwn(event, 'taskId'))
+          throw Error('请只提供 message 或 event，任务编号由连接填入')
+        message = JSON.stringify({ taskId: id, ...event })
+        if (!parseTaskEvent(message)) throw Error('请核对任务事件字段、长度及待决选项')
+      }
       if (!text(message)) throw Error('回报内容不能为空或包含空字符')
       send({ type: 'report', id, message })
       pending.delete(id)
@@ -95,15 +102,21 @@ export default function neruko(pi) {
   // Pi runs may include unrelated prompts. Never forward assistant messages automatically.
   pi.registerTool({
     name: 'neruko_report', label: '回报 Neruko', exposure: 'model-only',
-    description: '用 Neruko 请求中的编号回报该项目请求的最终结果。每个编号限一次，勿发送私人对话。',
+    description: '用 Neruko 请求中的编号回报该项目请求的最终结果。每个编号限一次，勿发送私人对话。提供文本 message 或结构化 event 之一，只有 ask 可附选项。',
     parameters: {
-      type: 'object', properties: { id: { type: 'string' }, message: { type: 'string' } },
-      required: ['id', 'message'], additionalProperties: false,
+      type: 'object', properties: {
+        id: { type: 'string' }, message: { type: 'string' },
+        event: {
+          type: 'object', properties: eventProperties,
+          required: ['eventId', 'kind', 'result'], additionalProperties: false,
+        },
+      },
+      required: ['id'], additionalProperties: false,
     },
-    async execute(_, { id, message }, signal) {
+    async execute(_, { id, message, event }, signal) {
       signal?.throwIfAborted()
       if (!link) throw Error('Neruko 未连接')
-      link.report(id, message)
+      link.report(id, message, event)
       return { content: [{ type: 'text', text: '回报已写入本机连接，尚未确认收录。' }], details: { id } }
     },
   })

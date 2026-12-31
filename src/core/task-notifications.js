@@ -1,3 +1,4 @@
+import { legacyOutcome } from './task-event.ts'
 import { reportSummary } from './report-summary.js'
 
 // Keep human task numbers separate from dispatch authority and delivery receipts.
@@ -13,7 +14,7 @@ function labels(text) {
   return [...ids]
 }
 
-export function taskNotifications(db) {
+export function taskNotifications(db, events) {
   db.exec(`CREATE TABLE IF NOT EXISTS tracked_sends (
       id INTEGER PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, direct TEXT,
       labels TEXT NOT NULL, cursor INTEGER NOT NULL, completed INTEGER DEFAULT 0);
@@ -23,15 +24,25 @@ export function taskNotifications(db) {
       status TEXT, summary TEXT, shown INTEGER DEFAULT 0, identity TEXT UNIQUE);
     CREATE INDEX IF NOT EXISTS unread_notifications ON notifications(shown,id)`)
   const watermark = () => db.prepare('SELECT coalesce(max(id),0) AS id FROM reports').get().id
-  function track({ project, text, actionId }, receipt, cursor) {
-    const parent = text.match(/^\[任务 ([a-f0-9-]{36})\]/)?.[1]
+  function track({ project, text, actionId, bindingVersion }, receipt, cursor) {
+    const parent = events.parent(actionId)
     const original = parent && db.prepare('SELECT task,labels FROM tracked_sends WHERE project=? AND task=?').get(project, parent)
     const task = original?.task ?? actionId ?? receipt.id ?? crypto.randomUUID()
-    db.prepare('INSERT INTO tracked_sends(project,task,direct,labels,cursor) VALUES (?,?,?,?,?)')
-      .run(project, task, receipt.id ?? null, original?.labels ?? JSON.stringify(labels(text)), cursor)
+    const ids = original?.labels ?? JSON.stringify(labels(text))
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare('INSERT INTO tracked_sends(project,task,direct,labels,cursor) VALUES (?,?,?,?,?)')
+        .run(project, task, receipt.id ?? null, ids, cursor)
+      events.track(task, project, text, receipt.address, ids, bindingVersion)
+      db.exec('COMMIT')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+    return task
   }
   function match(row) {
     const direct = row.body.match(/^\[直连 ([a-f0-9-]{36})\]\s*/)?.[0]
+    if (row.body.trimStart().startsWith('{')) return
+    const receipt = db.prepare('SELECT receipt FROM direct_reports WHERE report=?').get(row.id)
+    if (direct && receipt?.receipt !== direct.trim().slice(4, -1)) return
     const body = row.body.slice(direct?.length ?? 0).trim()
     const header = body.match(/^[【\[]([^\]】\n]{1,180})[】\]]/)?.[1]
     const title = header ?? body.split(/[\n。:：]/, 1)[0].slice(0, 160)
@@ -50,7 +61,7 @@ export function taskNotifications(db) {
       } else if (header || send.completed) continue
       if (!tasks.has(send.task)) tasks.set(send.task, send)
     }
-    if (!tasks.size || (!ids.length && tasks.size !== 1)) return
+    if (tasks.size !== 1) return
     const matched = [...tasks.values()]
     const known = new Set(matched.flatMap(send => JSON.parse(send.labels)))
     if (ids.some(id => !known.has(id))) {
@@ -69,30 +80,54 @@ export function taskNotifications(db) {
     const identity = JSON.stringify([row.lead, identified ? matched.map(s => s.task) : null, ids, result.status, result.summary])
     const saved = db.prepare(`INSERT OR IGNORE INTO notifications(reportId,project,taskId,status,summary,identity)
       VALUES (?,?,?,?,?,?)`).run(row.id, row.lead, taskId, result.status, result.summary, identity)
-    if (saved.changes && result.status === 'completed') for (const send of matched) {
-      db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(send.task)
+    const task = matched[0].task
+    if (!saved.changes) {
+      if (row.kind === 'ask') events.ignore(row.id, task, row.lead, 'ask')
+      return
     }
+    if (!db.prepare('SELECT 1 FROM task_origins WHERE task=?').get(task)) {
+      if (result.status === 'completed') db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(task)
+      return
+    }
+    const kind = ({ completed: 'finish', decision: 'ask' })[result.status] ?? result.status
+    const recorded = events.record(row.id, row.lead, direct ? 'direct' : 'report', {
+      taskId: task, eventId: 'report/' + row.id, kind,
+      result: body.slice(0, 16384), ...legacyOutcome(body),
+    }, Boolean(identified))
+    if (!recorded) events.ignore(row.id, task, row.lead, kind)
   }
-  function unread() {
+  function ingest() {
     const end = watermark()
     const start = db.prepare('SELECT min(cursor) AS id FROM tracked_sends').get().id
     if (start !== null && start < end) {
-      db.exec('BEGIN IMMEDIATE')
+      db.exec('SAVEPOINT ingest_reports')
       try {
         for (const row of db.prepare('SELECT * FROM reports WHERE id>? AND id<=? ORDER BY id').iterate(start, end)) {
           if (!row.reply) match(row)
         }
         db.prepare('UPDATE tracked_sends SET cursor=? WHERE cursor<?').run(end, end)
-        db.exec('COMMIT')
-      } catch (error) { db.exec('ROLLBACK'); throw error }
+        db.exec('RELEASE ingest_reports')
+      } catch (error) { db.exec('ROLLBACK TO ingest_reports; RELEASE ingest_reports'); throw error }
     }
-    return db.prepare(`SELECT id,reportId,project,taskId,status,summary FROM notifications WHERE shown=0 AND NOT EXISTS (
-      SELECT 1 FROM reports WHERE reports.id=notifications.reportId AND reply IS NOT NULL) ORDER BY id LIMIT 20`).all()
+  }
+  function unread() {
+    return db.prepare(`SELECT n.id,n.reportId,n.project,n.taskId,n.status,n.summary,e.state,e.payload
+      FROM notifications n JOIN reports r ON r.id=n.reportId LEFT JOIN task_events e ON e.report=r.id
+      WHERE n.shown=0 AND r.reply IS NULL AND (e.state IS NULL OR e.state IN ('ready','fallback'))
+      ORDER BY n.id LIMIT 20`).all().flatMap(({ state, payload, ...row }) => {
+        if (!state) return [row]
+        if (!events.active(row.reportId)) {
+          db.prepare('UPDATE notifications SET shown=1 WHERE id=?').run(row.id)
+          return []
+        }
+        const { deployment } = JSON.parse(payload)
+        return [{ ...row, ...(state === 'ready' && { reviewed: true, deployment }) }]
+      })
   }
   function acknowledge(ids) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 20 || !ids.every(id => Number.isSafeInteger(id) && id > 0))
       throw Object.assign(Error('无效的通知编号'), { code: 'invalid_input' })
     return db.prepare(`UPDATE notifications SET shown=1 WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids).changes
   }
-  return { watermark, track, unread, acknowledge }
+  return { watermark, track, ingest, unread, acknowledge }
 }

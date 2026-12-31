@@ -291,31 +291,39 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const scroll = transcriptScroll()
   const selection = textSelection()
   let historyContent = [], copyRow, copyTimer, copyStatus = '', copying = false, stopColors
-  let nextCopy
+  // Capture each release before another drag can replace the selection.
+  const copies = []
+  let latestCopy
+  function dismissCopy() {
+    clearTimeout(copyTimer)
+    latestCopy = undefined
+    copyStatus = ''
+  }
   async function copy() {
     if (!selection.text) return
-    nextCopy = selection.text
+    dismissCopy()
+    refresh()
+    latestCopy = { text: selection.text }
+    copies.push(latestCopy)
     if (copying) return
     copying = true
-    clearTimeout(copyTimer)
-    while (nextCopy && !closed) {
-      const text = nextCopy
-      nextCopy = undefined
+    while (copies.length && !closed) {
+      const request = copies.shift()
       let status
       try {
-        const result = await copyText(text, {
+        const result = await copyText(request.text, {
           isTTY: output.isTTY,
           write(data) { if (!closed) return output.write(data) },
         })
-        status = result === 'local' ? '已复制' : '已发送 OSC 52'
+        status = result === 'local' ? 'Copied!' : '已发送 OSC 52'
       } catch {
         status = '复制失败'
       }
-      if (!closed && !nextCopy && selection.text === text) {
-        copyStatus = status
-        refresh()
-        copyTimer = setTimeout(() => { copyStatus = ''; refresh() }, 1800)
-      }
+      if (closed || latestCopy !== request) continue
+      copyStatus = status
+      refresh()
+      const duration = status === 'Copied!' ? 1000 : status === '复制失败' ? 5000 : 1800
+      copyTimer = setTimeout(() => { dismissCopy(); refresh() }, duration)
     }
     copying = false
   }
@@ -645,13 +653,18 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         copyRow = lines.length + 1
         label = columns >= 17 ? '[ Copy ] Ctrl+X ' : columns >= 8 ? '[ Copy ]' : 'Copy'
       }
-      if (copyStatus && !decision?.busy && width(label + copyStatus) <= columns) label += copyStatus
       lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
     }
     if (height >= 2) {
       const failedSend = decision?.warning ? decision.retry : deliveryError?.line
       const state = failedSend && !inFlight && !view.running ? { ...view, failed: true } : view
       lines.push(footer(state, pending, submitted, inFlight, columns, paint, versions))
+    }
+    // Overpaint the first row after layout. The row diff restores its latest
+    // contents when the flash expires, even if the transcript changed meanwhile.
+    if (copyStatus && !decision?.busy && room > 0) {
+      const label = width(copyStatus) + 2 <= columns ? ' ' + copyStatus + ' ' : fitLine(copyStatus, columns)
+      lines[0] += '\x1b[1G\x1b[7m' + label + '\x1b[27m'
     }
     render(lines, image, cursorRow, input.cursor + 1)
     restoringDraft = false
@@ -733,12 +746,15 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
     if (['press', 'drag', 'release'].includes(event.type)) {
       if (event.type === 'press') {
-        copyStatus = ''
+        dismissCopy()
         selection.clear()
         refresh()
       }
       if (!(event.type === 'press' && scrollbar && event.x === columns && event.y <= room) &&
-          selection.pointer(event.type, event.x - 1, event.y - 1)) return refresh()
+          selection.pointer(event.type, event.x - 1, event.y - 1)) {
+        if (event.type === 'release' && selection.text.trim()) void copy()
+        return refresh()
+      }
     } else if (selection.active) {
       selection.clear()
       refresh()
@@ -775,7 +791,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (closed) return
     closed = true
     stopColors?.()
-    clearTimeout(copyTimer)
+    dismissCopy()
+    copies.length = 0
     clearImmediate(scheduled)
     animate(false)
     gaze.stop()

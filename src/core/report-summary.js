@@ -13,7 +13,7 @@ function outcome(headline) {
   }
   if (/继续|下一步|进行验证|测试中|验证中|部分完成|(?:未|没有|即将|快要)(?:完成|通过|实现|部署成功)/.test(headline)) return
   const result = clauses[0]
-  if (/(?:完成|已实现|已交付|已修复|已部署|部署成功|验收通过|候选(?:验证|检查)?通过|验证通过)$/.test(result) || /^已完成[：:]/.test(result)) return 'completed'
+  if (/(?:完成|已实现|已交付|已修复|已部署|部署成功|验收通过|通过(?:隔离)?验收|候选(?:验证|检查)?通过|验证通过)$/.test(result) || /^已完成[：:]/.test(result)) return 'completed'
 }
 
 function shorten(text, size) {

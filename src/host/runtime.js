@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { reviewQueue } from './review-queue.ts'
 import { inbox } from '../core/inbox.js'
 import { openActions } from './actions.ts'
 import { runningVersion } from '../version.js'
@@ -33,7 +35,15 @@ export function runtime(dir, { preview, link } = {}) {
   }
   const subscribers = new Set()
   let lastNotices
+  const configured = existsSync(process.env.NERUKO_MODELS || join(homedir(), '.pi/agent/models.json'))
+  const queue = !preview && reviewQueue(box.events, notify, configured
+    ? async (input, signal) => (await import('../task-review.ts')).reviewTask(input, signal)
+    : undefined)
   function notify() {
+    if (queue) {
+      box.notifications.ingest()
+      queue.pump()
+    }
     const rows = box.notifications.unread()
     const key = JSON.stringify(rows)
     if (key !== lastNotices) {
@@ -45,7 +55,7 @@ export function runtime(dir, { preview, link } = {}) {
   const listeners = new Set()
   let previous, started = false
   function start(persistent) {
-    if (!started) box.tick()
+    if (!started) { box.tick(); if (queue) notify() }
     started = true
     if (persistent && existsSync(join(dir, 'chat.sqlite'))) agent().catch(error => console.error(error.message))
   }
@@ -58,7 +68,7 @@ export function runtime(dir, { preview, link } = {}) {
   // A trusted local reporter may commit without going through this process.
   const timer = setInterval(() => {
     if (!started) return
-    try { box.tick(); if (subscribers.size) notify(); if (listeners.size) refresh() } catch { console.error('检查提醒和收件箱失败，将重试') }
+    try { box.tick(); if (queue || subscribers.size) notify(); if (listeners.size) refresh() } catch { console.error('检查提醒和收件箱失败，将重试') }
   }, 1000)
 
   async function call(method, params, signal) {
@@ -125,10 +135,13 @@ export function runtime(dir, { preview, link } = {}) {
       const target = box.registry.get(project)
       if (target.address !== address || target.machine !== 'local' || target.cwd !== cwd)
         throw Error('项目已重新绑定')
-      box.report(project, 'info', `[直连 ${id}] ${message}`)
+      box.report(project, 'info', message, id)
+      queueMicrotask(() => {
+        try { notify(); refresh() } catch { console.error('直连回报刷新失败，将重试') }
+      })
     },
     afterReply(method) {
-      if (subscribers.size && ['report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction'].includes(method)) {
+      if (['report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction', 'tick'].includes(method)) {
         try { notify() } catch { console.error('任务通知刷新失败，将重试') }
       }
       if (!listeners.size || !['report', 'reply', 'emit', 'tick'].includes(method)) return
@@ -157,6 +170,7 @@ export function runtime(dir, { preview, link } = {}) {
     },
     async close() {
       clearInterval(timer)
+      if (queue) queue.close()
       try { await (await opening)?.close() } finally { actions?.close(); box.close() }
     },
   }

@@ -205,7 +205,7 @@ function observe(rl, conversation, inbox, paint, client) {
     // Inbox and notification snapshots for the same ask may arrive in either order.
     function announce() {
       if (rl.closed) return
-      const count = fresh.filter(item => !announced.includes(item.id)).length
+      const count = fresh.filter(item => !(item.taskEvent && client?.watchNotifications) && !announced.includes(item.id)).length
       if (count) notify(`新增 ${count} 件待决，输入 /brief 查看。`)
     }
     if (client?.watchNotifications) setImmediate(announce)

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { taskEvents } from './task-events.ts'
 import { taskNotifications } from './task-notifications.js'
 import { automation } from './automation.js'
 import { projects } from './projects.js'
@@ -11,21 +12,48 @@ export function inbox(dir, runHerdr) {
     body TEXT NOT NULL, reply TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
   )`)
   const registry = projects(db, runHerdr)
-  function report(lead, kind, body) {
+  const events = taskEvents(db)
+  const notifications = taskNotifications(db, events)
+  function report(lead, kind, body, receipt) {
     if (!lead || !['info', 'ask'].includes(kind) || !body.trim())
       throw Error('用法 report <Lead> info|ask <内容>')
-    return db.prepare('INSERT INTO reports (lead, kind, body) VALUES (?, ?, ?)')
-      .run(lead, kind, body).lastInsertRowid
+    db.exec('SAVEPOINT insert_report')
+    try {
+      let id
+      if (body.trimStart().startsWith('{') && /"(taskId|eventId|kind)"\s*:/.test(body)) {
+        // Preserve insertion order when legacy and structured writers interleave.
+        notifications.ingest()
+        id = events.structured(lead, kind, body, receipt)
+      } else {
+        id = db.prepare('INSERT INTO reports (lead, kind, body) VALUES (?, ?, ?)')
+          .run(lead, kind, receipt ? `[直连 ${receipt}] ${body}` : body).lastInsertRowid
+        if (receipt) db.prepare('INSERT INTO direct_reports VALUES (?,?)').run(id, receipt)
+        if (kind === 'ask') notifications.ingest()
+      }
+      db.exec('RELEASE insert_report')
+      return id
+    } catch (error) {
+      db.exec('ROLLBACK TO insert_report; RELEASE insert_report')
+      throw error
+    }
   }
   return {
-    registry, report, notifications: taskNotifications(db), ...automation(db, registry, report),
-    pending: () => db.prepare("SELECT * FROM reports WHERE kind='ask' AND reply IS NULL ORDER BY id").all(),
+    registry, report, notifications, events, ...automation(db, registry, report),
+    pending: () => db.prepare(`SELECT r.*, e.state FROM reports r LEFT JOIN task_events e ON e.report=r.id
+      WHERE r.kind='ask' AND r.reply IS NULL AND (e.state IS NULL OR e.state<>'obsolete') ORDER BY r.id`)
+      .all().flatMap(({ state, ...row }) => !state ? [row] : events.active(row.id) ? [{ ...row, taskEvent: true }] : []),
     recent: () => db.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 20').all(),
     reply(id, body) {
       if (typeof body !== 'string' || !body.trim())
         throw Object.assign(Error('请提供非空回复'), { code: 'invalid_input' })
-      const saved = db.prepare("UPDATE reports SET reply=? WHERE id=? AND kind='ask' AND reply IS NULL").run(body, id)
-      if (!saved.changes) throw Object.assign(Error('该编号已不在待决列表'), { code: 'not_pending' })
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const linked = db.prepare('SELECT 1 FROM task_events WHERE report=?').get(id)
+        const saved = (!linked || events.active(id)) &&
+          db.prepare("UPDATE reports SET reply=? WHERE id=? AND kind='ask' AND reply IS NULL").run(body, id)
+        if (!saved || !saved.changes) throw Object.assign(Error('该编号已不在待决列表'), { code: 'not_pending' })
+        db.exec('COMMIT')
+      } catch (error) { db.exec('ROLLBACK'); throw error }
     },
     replies(lead) {
       if (!lead) throw Error('用法 replies <Lead>')

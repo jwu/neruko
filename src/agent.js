@@ -63,7 +63,7 @@ function proposalTool(actions) {
   })
 }
 
-export async function openAgent(dir, box, discover, actions) {
+export function createAgentModel() {
   const file = process.env.NERUKO_MODELS || join(homedir(), '.pi/agent/models.json')
   const config = JSON.parse(readFileSync(file, 'utf8')).providers.magpie
   const modelId = process.env.NERUKO_MODEL || 'codex/gpt-6.3-astra'
@@ -79,7 +79,11 @@ export async function openAgent(dir, box, discover, actions) {
     models: [{ compat, ...model, api, provider, baseUrl }],
     api: openAICompletionsApi(),
   }))
-  const instructions = readFileSync(persona, 'utf8')
+  return { models, provider, modelId, instructions: readFileSync(persona, 'utf8') }
+}
+
+export async function openAgent(dir, box, discover, actions) {
+  const { models, provider, modelId, instructions } = createAgentModel()
   const registry = createRegistry()
   const views = new Map(Object.entries({ projects: box.registry.list, subscriptions: box.subscriptions,
     timers: box.timers, pending: box.pending, recent: box.recent }))

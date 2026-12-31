@@ -12,6 +12,12 @@ import { runHost } from '../src/host/server.js'
 
 test('同一项目从 Herdr 切换到直连，重名不猜，断线不转投，旧回复不串入新绑定', { timeout: 15000 }, async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neruko-route-')))
+  const models = process.env.NERUKO_MODELS
+  process.env.NERUKO_MODELS = join(dir, 'no-model.json')
+  t.after(() => {
+    if (models === undefined) delete process.env.NERUKO_MODELS
+    else process.env.NERUKO_MODELS = models
+  })
   const path = process.env.PATH
   process.env.PATH = dir
   const started = Promise.withResolvers()

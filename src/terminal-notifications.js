@@ -1,7 +1,9 @@
 const labels = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决' }
 
-function brief({ reportId, project, taskId, status, summary }) {
-  return `#${reportId} ${project} ${taskId} · ${labels[status]}  ${summary}`.replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, ' ')
+function brief({ reportId, project, taskId, status, summary, reviewed, deployment }) {
+  const release = deployment === 'not_deployed' ? ' · 未部署' : deployment === 'deployed' ? ' · 回报已部署' : ''
+  const label = reviewed ? 'Neruko 验收 · ' + labels[status] + release : labels[status]
+  return `#${reportId} ${project} ${taskId} · ${label}  ${summary}`.replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, ' ')
 }
 
 // The Host replaces the unread batch on every update. Keep display and receipt

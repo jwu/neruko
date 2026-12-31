@@ -5,24 +5,9 @@ const controls = /\x1b\[(<[\d;]*(?:[Mm]|(?=[\x00-\x1f]))|\d+;\d+[A-Z~])/
 const graphicsReply = /([^\x00-\x1f]*)(\x1b\\|\x1b?$|(?=[\x00-\x1f]))/
 const reports = new RegExp(`${controls.source}|${graphicsPrefix}${graphicsReply.source}`, 'g')
 
-// A host OS or a Kitty disambiguation request alone cannot tell us that
-// the frontend forwards Command+C. Remember only keys seen in this TUI.
-export function copyShortcuts(platform = process.platform, env = process.env) {
-  const remote = env.SSH_TTY || env.SSH_CLIENT || env.SSH_CONNECTION
-  let control = !remote && ['linux', 'win32'].includes(platform)
-  let command = false
-  return {
-    get hint() {
-      if (command && platform === 'darwin' && !remote) return 'Cmd+C'
-      return control ? 'Ctrl+C' : ''
-    },
-    accept(sequence) {
-      if (sequence === '\x03' || sequence === '\x1b[99;5u') control = true
-      else if (sequence === '\x1b[99;9u') command = true
-      else return sequence === '\x18' || sequence === '\x1b[120;5u'
-      return true
-    },
-  }
+export function isCopyShortcut(sequence) {
+  return sequence === '\x03' || sequence === '\x1b[99;5u' || sequence === '\x1b[99;9u' ||
+    sequence === '\x18' || sequence === '\x1b[120;5u'
 }
 
 // Keep partial enhanced chords across chunk boundaries. A lone Esc still

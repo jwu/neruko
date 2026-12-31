@@ -93,6 +93,30 @@ function review({ messages, tools }) {
   return JSON.parse(messages[1].content)
 }
 
+test('直连委托重启后用本机回报，等待验收和模型失败时保留旧窗口证据', async t => {
+  const gate = Promise.withResolvers()
+  const { send, restart, report } = await sandbox(t, () => gate.promise)
+  const taskId = await send('[UI-01] 调整按钮，验收后本机部署。')
+  const client = await restart()
+  const feed = await client.watchTaskBriefs()
+  const event = { taskId, result: 'UI-01 入口和 Host 为 bbbbbbb。', kind: 'blocked', eventId: 'old',
+    evidence: ['当前 TUI 为 aaaaaaa。'], remaining: ['等待空闲切换。'] }
+  const id = await report(JSON.stringify(event))
+  try {
+    await t.waitFor(() => assert.equal(feed.value[0]?.reportId, id))
+    const [row] = feed.value
+    assert.match(row.summary, /bbbbbbb.*aaaaaaa.*等待空闲切换/)
+    gate.resolve(null)
+    const notifications = await client.watchNotifications()
+    await t.waitFor(() => assert.equal(notifications.value[0]?.summary, row.summary))
+    const done = await report(JSON.stringify({ taskId, result: 'UI-01 三处同版且按钮已验证。',
+      kind: 'finish', deployment: 'deployed', eventId: 'new' }))
+    await t.waitFor(() => assert.equal(feed.value[0]?.reportId, done))
+    assert.equal(feed.value.length, 1)
+    assert.equal(feed.value[0].key, row.key)
+  } finally { gate.resolve(null) }
+})
+
 test('EVT-06 慢验收不延迟待决，展示后同号替换摘要，原通知保留已读状态', async t => {
   const gate = Promise.withResolvers()
   const { client, send, report, requests } = await sandbox(t, () => gate.promise)

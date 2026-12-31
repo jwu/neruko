@@ -19,6 +19,30 @@ function fixture(t) {
   return { box, db }
 }
 
+test('合发后按原任务更新阻塞和生效状态，重复回报不增加播报', t => {
+  const { box } = fixture(t)
+  const post = (eventId, result, kind) => {
+    const body = JSON.stringify({ taskId, eventId, result, kind, deployment: kind === 'blocked' ? 'unknown' : 'deployed' })
+    const report = box.report('demo', 'info', body)
+    assert.equal(box.report('demo', 'info', body), report)
+    assert.equal(box.events.claim().report, report)
+    box.events.complete(report)
+    return report
+  }
+  post('old', 'TUI-09 当前窗口仍为旧版。', 'blocked')
+  const other = post('other', 'DEP-09 同版验证通过。', 'finish')
+  const before = box.notifications.briefs()
+  assert.equal(before.length, 2)
+  const blocked = before.find(row => row.status === 'blocked')
+  assert.match(blocked.summary, /仍为旧版/)
+  const updated = post('new', 'TUI-09 当前窗口已切换，功能验证通过。', 'finish')
+  const after = box.notifications.briefs()
+  assert.equal(after.length, 2)
+  assert.equal(after.find(row => row.key === blocked.key).reportId, updated)
+  assert.ok(after.some(row => row.reportId === other))
+  assert.ok(after.every(row => row.status === 'completed'))
+})
+
 test('EVT-06 旧库 #27 和 #28 从左端精确识别同一派发的两项交付，原样重试保留编号', t => {
   const { box, db } = fixture(t)
   const bodies = ['DEP-09 已本机部署 TUI-09。', 'TRACE-01、TRACE-02 已完成。'].map((result, i) =>

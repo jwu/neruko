@@ -20,7 +20,7 @@ async function setup(t, project = 'demo') {
     for await (const chunk of req) body += chunk
     const { messages, tools } = JSON.parse(body)
     const last = messages.at(-1)
-    requests.push({ last, tools })
+    requests.push({ last, tools, instructions: messages[0].content })
     const propose = turn && turn.calls++ < turn.count
     const delta = propose ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: 'function',
       function: { name: 'propose', arguments: JSON.stringify(turn.proposal) } }] }
@@ -98,6 +98,26 @@ test('Neruko 判断用户意图并组织任务，Host 原样派发一次，后�
   assert.deepEqual(JSON.parse(repeated), JSON.parse(supplement))
   assert.deepEqual(mock.rows().map(row => [row.taskId, row.purpose]), [[first.id, 'dispatch'], [first.id, 'context']])
   assert.deepEqual(mock.sent, [[mock.address, task], [mock.address, `[任务 ${first.id}] 补充已知信息：${context}`]])
+  assert.equal(mock.pending.size, 0)
+})
+
+test('neruko-dev 首发带上本机交付范围，调研和暂缓保留原限制', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  const delivery = '在同一任务内开发并验证，验收通过后部署到本机，核对入口、运行中的 Host、当前 TUI 和安装版功能，按原编号回报实际版本、证据和余项'
+  const samples = [
+    ['把按钮改成蓝色', '[UI-01] 把按钮改成蓝色。' + delivery],
+    ['只调研按钮布局', '[UI-02] 仅调研按钮布局，不部署。'],
+    ['修复按钮错位，暂不部署', '[UI-03] 修复按钮错位，暂不部署。'],
+  ]
+  for (const [input, task] of samples) {
+    const [receipt] = await mock.ask(input, { proposal: mock.send(task) })
+    assert.equal(JSON.parse(receipt).status, 'done')
+  }
+  const prompt = mock.requests[0].instructions
+  assert.ok(prompt.includes(delivery))
+  assert.match(prompt, /仅设计、仅调研.*暂不部署.*不安排部署/)
+  assert.match(prompt, /Git 远程推送由用户单独决定/)
+  assert.deepEqual(mock.sent, samples.map(([, task]) => [mock.address, task]))
   assert.equal(mock.pending.size, 0)
 })
 

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { installTaskScopes, scopeLabels, taskScope } from './task-scope.js'
-import { parseTaskEvent, type TaskEvent } from './task-event.ts'
+import { parseTaskEvent, rolloutBlocker, type TaskEvent } from './task-event.ts'
 
 type Origin = { task: string, project: string, request: string, labels: string }
 type Source = 'direct' | 'report'
@@ -110,8 +110,9 @@ export function taskEvents(db: DatabaseSync) {
     const response = reserved ? 'herdr/' + event.eventId : receipt
     if (!record(report, project, source, event, true, response, originalId)) throw invalid()
     const display = scope || (labels.length === 1 ? labels[0] : task.task)
+    const summary = rolloutBlocker(project, event) || [event.result, ...event.options].join(' ').slice(0, 500)
     db.prepare('INSERT INTO notifications(reportId,project,taskId,status,summary,identity) VALUES(?,?,?,?,?,?)')
-      .run(report, project, display, status[event.kind], [event.result, ...event.options].join(' ').slice(0, 500), `event:${report}`)
+      .run(report, project, display, status[event.kind], summary, `event:${report}`)
     return report
   }
   function active(report: number) {

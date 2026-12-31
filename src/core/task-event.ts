@@ -18,6 +18,19 @@ export type TaskEvent = Outcome & {
   sequence?: number
 }
 
+// Keep the same version details while review is pending, unavailable or mistaken.
+// This affects display only, never task identity, deployment status or permissions.
+export function rolloutBlocker(project: string, event: Pick<TaskEvent, 'kind' | 'result' | 'remaining' | 'evidence'>) {
+  if (project !== 'neruko-dev' || event.kind !== 'blocked') return
+  const version = /本机生效受阻|(?:当前窗口|旧窗口|\bTUI\b(?!-\d)).{0,32}(?:切换|版本|旧版|更新|[a-f\d]{7})/iu
+  const details = [event.result, ...event.remaining, ...event.evidence.filter(line => version.test(line))]
+  if (!details.some(line => version.test(line))) return
+  const [result, ...notes] = details
+  notes.sort((a, b) => Number(version.test(b)) - Number(version.test(a)))
+  return [result, ...notes].map(line => stripVTControlCharacters(line).replace(/\s+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 360).toWellFormed()).join(' ').slice(0, 1200).toWellFormed()
+}
+
 const identifier = /^[a-zA-Z0-9._:-]{1,128}$/
 const list = { type: 'array', maxItems: 16, items: { type: 'string', minLength: 1, maxLength: 1024 } }
 

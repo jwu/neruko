@@ -67,6 +67,18 @@ test('单轮验收只发送人格和本次数据，无工具、历史或回报�
   assert.equal(requests.length, 2)
 })
 
+test('本机入口已切换但旧窗口受阻时，错误的上线摘要不能覆盖实际版本', async t => {
+  const requests = await setup(t, () => ({ content: JSON.stringify({ summary: '已上线。', next: 'none' }) }))
+  const blocked = { ...event, kind: 'blocked', deployment: 'unknown', request: '调整按钮，验收后本机部署。',
+    result: '入口和 Host 已切到 bbbbbbb。', remaining: ['当前 TUI 仍为 aaaaaaa，等待空闲切换。'] }
+  const signal = AbortSignal.timeout(5000)
+  assert.deepEqual(await reviewOutcome(blocked, signal), {
+    summary: '入口和 Host 已切到 bbbbbbb。 当前 TUI 仍为 aaaaaaa，等待空闲切换。', next: 'none',
+  })
+  assert.match(requests[0].messages[0].content, /当前 TUI 和安装版功能均有生效证据才说已上线/)
+  assert.equal(await reviewTask({ ...blocked, project: 'demo' }, signal), '已上线。')
+})
+
 test('同一轮返回摘要和原范围跟进选择，旧接口只取摘要', async t => {
   const choices = ['verify', 'progress', 'context', 'none', 'decision', 'verify']
   const requests = await setup(t, n => ({ content: JSON.stringify({ next: choices[n - 1], summary: '\x1b[32m候选, "通过"\n未部署。\x1b[0m' }) }))

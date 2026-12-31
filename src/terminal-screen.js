@@ -115,9 +115,8 @@ export function message(role, text, columns, paint, bubbles = {}, highlight = fa
   const edge = paint(side, '│')
   const lines = [...heading, pad + paint(side, tl + title + rule.slice(title.length) + tr)]
   for (const row of rows) {
-    const content = ' ' + row + ' '.repeat(size - width(row) + 1)
-    const body = user ? paint('userBackground', paint('userText', content)) : content
-    lines.push(pad + edge + body + edge)
+    const body = user ? paint('fg', row) : row
+    lines.push(pad + edge + ' ' + body + ' '.repeat(size - width(row) + 1) + edge)
   }
   lines.push(pad + paint(side, bl + rule + br))
   return lines
@@ -387,11 +386,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     scheduled = undefined
     if (closed || rl.closed) return
     const columns = output.columns || 80, height = output.rows || 24
-    const panel = decision?.panel(columns, height, banner)
-    if (panel) {
-      while (panel.length < height) panel.push('')
-      return render(panel, picture.remove(), height, columns)
-    }
     const { input, active, face, suffix, room, gap, avatar, caption } = viewport(columns, height)
     if (dirty) rebuild(columns - Number(scrollbar && columns > 1))
     const overflow = columns >= 16 && room > 1 && history.length > room
@@ -463,6 +457,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (height > input.lines.length) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
+    decision?.overlay(lines, columns, room)
     render(lines, image, cursorRow, input.cursor + 1)
   }
 
@@ -585,7 +580,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   }
   if (decision) {
     output.write('\x1b[?2004h')
-    guardDecisionKeys(rl, decision.key, draftBreak)
+    guardDecisionKeys(rl, decision, draftBreak)
   }
   rl.on('line', submit)
   rl.input.on('keypress', keypress)

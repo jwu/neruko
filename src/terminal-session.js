@@ -14,9 +14,9 @@ export async function terminalSession(observe) {
       get closed() { return watch.closed },
       stop,
       start(fn) { listener = fn },
-      publish(next) {
+      publish(next, initial = false) {
         value = next
-        listener?.(value)
+        listener?.(value, initial)
       },
     }
   }
@@ -28,7 +28,8 @@ export async function terminalSession(observe) {
     try {
       const next = await client.watchActions()
       if (client !== current || stopped) return next.stop()
-      actions.publish(next.value)
+      // The first snapshot can arrive after the user has already started typing.
+      actions.publish(next.value, true)
       next.start(rows => {
         if (client === current && !stopped) actions.publish(rows)
       })

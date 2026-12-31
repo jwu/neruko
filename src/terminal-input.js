@@ -42,7 +42,8 @@ function mouseEvent(code, steps) {
 
 // Readline also listens for keypress. Consume modal keys before it can edit
 // the draft, submit a line, or raise SIGINT. Paste markers may span chunks.
-export function guardDecisionKeys(rl, handle, draftBreak) {
+export function guardDecisionKeys(rl, decision, draftBreak) {
+  const handle = decision.key
   let pasting = false
   function guard(text, key) {
     const sequence = key.sequence
@@ -56,13 +57,19 @@ export function guardDecisionKeys(rl, handle, draftBreak) {
     } else if (!handle(sequence)) return
     Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
   }
+  // A bare Esc is ambiguous until the terminal's escape sequence timeout.
+  // Associate it with the displayed request at arrival, before any redraw.
+  rl.input.escapeTarget = () => !pasting && decision.escapeTarget
   rl.input.prependListener('keypress', guard)
-  rl.once('close', () => rl.input.off('keypress', guard))
+  rl.once('close', () => {
+    delete rl.input.escapeTarget
+    rl.input.off('keypress', guard)
+  })
 }
 
 export function screenInput(source) {
   const steps = wheelSteps()
-  let pending = '', timer
+  let pending = '', timer, escapeTarget
   function send(text) {
     if (text) input.push(Buffer.from(text, 'latin1'))
   }
@@ -71,7 +78,10 @@ export function screenInput(source) {
   }
   function flush() {
     clearTimeout(timer)
-    if (!isReport()) send(pending)
+    if (pending === '\x1b' && input.escapeTarget) {
+      // Emit an unambiguous Esc rather than starting a second readline timer.
+      if (escapeTarget && escapeTarget === input.escapeTarget()) send('\x1b[27u')
+    } else if (!isReport()) send(pending)
     pending = ''
   }
   const input = new Transform({
@@ -110,6 +120,7 @@ export function screenInput(source) {
         }
         send(tail.slice(0, tail.length - pending.length))
       }
+      escapeTarget = pending === '\x1b' && input.escapeTarget?.()
       if (pending && !pending.startsWith('\x1b[<')) timer = setTimeout(flush, isReport() ? 250 : 50)
       done()
     },

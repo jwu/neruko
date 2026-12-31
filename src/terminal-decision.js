@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import width from 'string-width'
 
 const status = {
   pending: '待确认', running: '执行中', done: '已完成', cancelled: '已取消', failed: '失败', unknown: '结果未知',
@@ -10,20 +11,31 @@ const title = row => row.kind === 'send' ? '发送消息' : '绑定项目'
 const safe = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
   ch => `\\u{${ch.codePointAt(0).toString(16)}}`)
 
-function details(row) {
-  const lines = [`项目  ${safe(row.project)}`, `地址  ${safe(row.address)}`, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`]
-  if (row.kind === 'send') lines.push('', '消息正文')
-  else if (row.previous) {
-    const old = row.previous
-    lines.push('', '将替换原绑定', `项目  ${safe(old.name)}`, `地址  ${old.address === null ? '未绑定' : safe(old.address)}`,
-      `机器  ${safe(old.machine)}`, `目录  ${safe(old.cwd)}`)
-  } else lines.push('此前未登记')
-  return lines.join('\n')
+function details(row, columns, wrap) {
+  const project = safe(row.project), address = safe(row.address)
+  const send = row.kind === 'send', old = row.previous
+  const question = send ? `发送消息给 ${project}（${address}）？`
+    : `${old ? '重新绑定' : '绑定'} ${project} 到 ${address}？`
+  const lines = [question, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`]
+  if (send) lines.push('确认后立即发送，无法撤回。')
+  else if (old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
+    `原位置  ${safe(old.machine)} · ${safe(old.cwd)}`, '替换原绑定后，消息将发往新目标。')
+  else lines.push('此前未登记，确认后将绑定此会话。')
+  const body = wrap(lines.join('\n'), columns)
+  if (send) {
+    body.push('')
+    for (const line of (row.text ?? '').split('\n')) {
+      for (const part of wrap(safe(line), columns - 2)) body.push('│ ' + part)
+    }
+  }
+  return body
 }
 
+const confirmLabel = '[ 确认 Enter ]', cancelLabel = '[ 取消 Esc ]'
+
 export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
-  let rows = [], current, approve, page, rendered, error, offline, body, bodyWidth
-  let shownPage
+  let rows = [], current, page = 0, shown, offline = false, closing = false
+  let body, bodyWidth, pages, capacity
   const submitting = new Set()
   let states = new Map()
 
@@ -35,21 +47,19 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
   }
 
   function select(row) {
+    closing = Boolean(current && !row)
     current = row
-    body = undefined
-    approve = false
+    body = shown = undefined
     page = 0
-    shownPage = undefined
-    rendered = false
-    error = ''
     refresh()
   }
 
-  function update(next) {
+  function update(next, initial = false) {
     rows = next
+    // Existing proposals remain available through Ctrl+G. Do not transfer a
+    // keystroke to another request when a different client resolves this one.
+    const incoming = !initial && rows.find(row => pending(row) && !states.has(row.id))
     if (rows.length) {
-      // Keep the last snapshot across disconnects. Avoid replaying the whole
-      // completed queue on first connection.
       if (states.size) rows.forEach(report)
       else {
         const recent = rows.findLast(row => !pending(row))
@@ -58,124 +68,120 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
       states = new Map(rows.map(row => [row.id, row.status]))
     }
     if (current) {
-      const row = rows.find(item => item.id === current.id)
-      // Never transfer a choice to another request, even if the first vanishes.
-      if (!row) select({ ...current, status: 'missing' })
-      else if (!isDeepStrictEqual(row, current)) select(row)
-    }
+      const row = rows.find(item => item.id === current.id && pending(item))
+      if (!isDeepStrictEqual(row, current)) select(row)
+    } else if (incoming && !offline && !closing && !submitting.size) select(incoming)
     refresh()
   }
-  update(actions.value)
+  update(actions.value, true)
   actions.start(update)
 
-  async function decide(row, choice) {
+  async function decide(row, approve) {
     submitting.add(row.id)
-    rendered = false
+    shown = undefined
     refresh()
     try {
-      const result = await actions.decide(row.id, choice)
-      // A subscription may already have delivered the final state.
+      const result = await actions.decide(row.id, approve)
       const latest = rows.find(item => item.id === row.id)
       if (result.id !== row.id || !latest || (!pending(latest) && latest.status !== 'running')) return
       rows = rows.map(item => item.id === row.id ? result : item)
       report(result)
-      if (current?.id === row.id) select(result)
     } catch (cause) {
-      const unknown = cause?.code === 'outcome_unknown'
       const latest = rows.find(item => item.id === row.id)
-      if (unknown && (!latest || pending(latest) || latest.status === 'running')) {
-        const warning = '结果未知，请先核对，勿重复操作'
-        notice(`${title(row)} ${safe(row.project)} ${warning}`)
-        if (current?.id === row.id) {
-          error = warning
-          approve = false
-        }
-      } else if (latest && pending(latest)) {
-        notice(`${title(row)} ${safe(row.project)} 提交失败，请重新核对`)
-        if (current?.id === row.id) {
-          error = '提交失败，Ctrl+G 重看'
-          approve = false
-        }
-      }
+      if (cause?.code === 'outcome_unknown' && (!latest || pending(latest) || latest.status === 'running'))
+        notice(`${title(row)} ${safe(row.project)} 结果未知，请先核对，勿重复操作`)
+      else if (latest && pending(latest)) notice(`${title(row)} ${safe(row.project)} 提交失败，请重新核对`)
     } finally {
       submitting.delete(row.id)
+      if (current?.id === row.id) select(undefined)
       refresh()
     }
   }
 
   function key(sequence) {
-    if (sequence === '\x07' || sequence === '\x1b[103;5u') select(rows.find(pending) ?? current)
+    if (sequence === '\x07' || sequence === '\x1b[103;5u') {
+      const queue = rows.filter(pending)
+      const index = queue.findIndex(row => row.id === current?.id)
+      if (queue.length) select(queue[(index + 1) % queue.length])
+    } else if (closing) return true
     else if (!current) return false
-    else if (['\x1b', '\x03', '\x1b[99;5u', '\x1b[27u'].includes(sequence)) select(undefined)
+    else if (sequence === '\x03' || sequence === '\x1b[99;5u') select(undefined)
     else if (sequence === '\x1b[5~' || sequence === '\x1b[6~') {
-      // Multiple keys can arrive before the next frame. Advance only from a
-      // page the terminal has actually displayed, and discard the old choice.
-      if (shownPage !== undefined) page = shownPage + (sequence === '\x1b[5~' ? -1 : 1)
-      approve = rendered = false
-    } else if (sequence === '\x1b[D' || sequence === '\x1b[C') {
-      approve = sequence === '\x1b[C' && shownPage === page
-      error = sequence === '\x1b[C' && shownPage !== page ? '请核对后再选择' : ''
-      rendered = false
-    } else if (sequence === '\r' || sequence === '\n') {
-      if (rendered && !offline) decide(current, approve)
-    } else if (pending(current) && !offline && !submitting.has(current.id)) {
-      // An unmarked paste can include newlines. Require a fresh choice.
-      error = '请用 ← → 选择'
-      approve = rendered = false
+      if (shown !== undefined) page = shown + (sequence === '\x1b[5~' ? -1 : 1)
+      shown = undefined
+    } else if (['\x1b', '\x1b[27u', '\r', '\n', '\x1b[13u'].includes(sequence)) {
+      const approve = sequence !== '\x1b' && sequence !== '\x1b[27u'
+      if (!approve && (offline || submitting.has(current.id))) select(undefined)
+      else if (shown === page && !offline && !submitting.has(current.id) && (!approve || page === pages - 1))
+        decide(current, approve)
+    } else if (!['\x1b[D', '\x1b[C', '\x1b[A', '\x1b[B', '\t'].includes(sequence)) {
+      // Ignore newlines from pasted text until the next actual frame.
+      shown = undefined
     }
     return true
   }
 
-  function panel(columns, height, banner) {
+  function overlay(lines, columns, room) {
+    closing = false
     if (!current) return
-    rendered = false
-    if (columns < 14 || height < 5) return [fit('Esc 返回，请放大窗口', columns)]
-    const busy = submitting.has(current.id) && pending(current)
-    const state = offline ? '离线' : busy ? '提交中' : stateLabel(current) ?? '请求已移除'
-    const header = `${state}${columns < 18 ? ' ' : ' · '}${title(current)}`
-    if (!body || bodyWidth !== columns) {
-      bodyWidth = columns
-      body = wrap([banner, current.result && safe(current.result), details(current)].filter(Boolean).join('\n'), columns)
-      if (current.kind === 'send') {
-        for (const line of (current.text ?? '').split('\n')) {
-          for (const part of wrap(safe(line), columns - 2)) body.push('│ ' + part)
-        }
-      }
+    shown = undefined
+    const frame = Math.min(66, columns >= 36 ? columns - 4 : columns)
+    const inset = frame >= 18 ? 1 : 0
+    const inner = frame - 2 - 2 * inset
+    const buttons = [paint('added', confirmLabel), paint('removed', cancelLabel)]
+    const stack = inner < width(confirmLabel + '   ' + cancelLabel)
+    const footer = stack ? buttons : [buttons.join('   ')]
+    // On short screens borrow the divider and idle rows, keeping the draft below.
+    if (room < 6) room = Math.max(room, lines.length - 1)
+    const maximum = Math.min(18, room >= 10 ? room - 2 : room)
+    const size = maximum - footer.length - 2
+    if (inner < width(confirmLabel) || size < 1) {
+      lines[0] = fit('请放大窗口', columns)
+      return
     }
-    const size = height - 3
-    const pages = Math.ceil(body.length / size)
+    if (!body || bodyWidth !== inner) {
+      bodyWidth = inner
+      body = details(current, inner, wrap)
+    }
+    // A live reply can move the avatar and change the number of available rows.
+    if (capacity !== size) page = 0
+    capacity = size
+    pages = Math.ceil(body.length / size)
     page = Math.max(0, Math.min(page, pages - 1))
-    const lines = [paint('warning', fit(header, columns)), ...body.slice(page * size, (page + 1) * size)]
-    while (lines.length < height - 2) lines.push('')
-    const enabled = pending(current) && !busy && !offline
-    shownPage = page
-    const last = page === pages - 1
-    const choice = approve ? ' 取消  [确认]' : '[取消]  确认 '
-    const next = rows.some(row => pending(row) && row.id !== current.id)
-    let help = next ? 'Ctrl+G 下一项' : 'Esc 返回聊天'
-    if (enabled) {
-      rendered = !error && (!approve || last)
-      help = last ? `${choice}  ← → 选择 · Enter 提交`
-        : approve ? 'PgDn 翻至末页再确认' : '[取消]  PgDn 翻至末页可确认'
+    const busy = submitting.has(current.id)
+    const state = offline ? '离线' : busy ? '提交中' : '操作确认'
+    const label = fit(` ${state}${pages > 1 ? ` ${page + 1}/${pages}` : ''} `, frame - 3)
+    const border = text => paint('info', text)
+    const pad = ' '.repeat(Math.floor((columns - frame) / 2))
+    const edge = border('│')
+    const popup = [pad + border('╭─' + label + '─'.repeat(frame - width(label) - 3) + '╮')]
+    function line(text, center = false) {
+      const space = frame - 2 - width(text)
+      const left = center ? Math.floor(space / 2) : inset
+      popup.push(pad + edge + ' '.repeat(left) + text + ' '.repeat(space - left) + edge)
     }
-    const hint = pages === 1 ? 'Esc 返回' : columns < 28 ? 'Esc PgDn' : 'PgUp/PgDn · Esc 返回'
-    const reference = columns >= 52 ? `  ·  #${safe(current.id).slice(0, 8)}` : ''
-    lines.push(paint('info', fit(`${page + 1}/${pages} ${hint}${reference}`, columns)))
-    lines.push(paint('warning', fit(error || help, columns)))
-    return lines
+    const visible = body.slice(page * size, (page + 1) * size)
+    for (const text of visible) line(text)
+    if (visible.length < size) line('')
+    for (const text of footer) line(text, true)
+    popup.push(pad + border('╰' + '─'.repeat(frame - 2) + '╯'))
+    const top = Math.floor((room - popup.length) / 2)
+    lines.splice(top, popup.length, ...popup)
+    if (!offline && !busy) shown = page
   }
 
   return {
-    key, panel,
+    key, overlay,
     get active() { return Boolean(current) },
+    get escapeTarget() { return (shown === page || offline || submitting.has(current?.id)) && current },
     get hint() {
       const count = rows.filter(pending).length
-      return count ? `Ctrl+G 待确认 ${count}` : ''
+      return !current && count ? `Ctrl+G 待确认 ${count}` : ''
     },
     resize() { if (current) select(current) },
     setOffline(value) {
-      if (value && !offline && current) select(current)
-      offline = value
+      if (Boolean(value) !== offline) shown = undefined
+      offline = Boolean(value)
     },
   }
 }

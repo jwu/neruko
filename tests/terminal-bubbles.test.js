@@ -36,7 +36,7 @@ function screen(t, entries, settings) {
   const conversation = { value: { entries }, start(fn) { this.push = fn } }
   chatScreen(rl, conversation, { value: [], start() {} }, theme.paint, () => '开屏', theme)
   return {
-    rows, paint: theme.paint,
+    rows,
     async draw(columns, view) {
       if (view) conversation.push(view)
       if (columns !== output.columns) {
@@ -65,11 +65,44 @@ test('默认短句靠右，圆角框与前后无框回答各隔一行', async t 
   const term = screen(t, [first, greeting, table])
   const lines = await term.draw(80)
   assert.deepEqual(lines.slice(1, 11), ['Neruko: 在吗', '', ...bubble, '', ...answer])
-  const body = term.paint('userBackground', term.paint('userText', ' 你好呀 '))
-  assert.match(body, /^\x1b\[48;.* 你好呀 \x1b\[39m\x1b\[49m$/)
-  assert.ok(term.rows[4].includes(body))
+  assert.equal(term.rows[4], bubble[1])
   assert.doesNotMatch(term.rows.slice(7, 11).join(''), /\x1b\[4[0-8][;m]/)
 })
+
+for (const [name, colors, rgb] of [
+  ['One Dark', {}, '171;178;191'],
+  ['自定义 fg', { fg: '#12AB34', userText: 'red', userBackground: 'blue' }, '18;171;52'],
+]) {
+  test(`${name} 气泡只给正文设置主题前景色，换行和历史回放保持原生背景`, async t => {
+    const paragraph = '中文 bubble 🫧 '.repeat(5)
+    const long = paragraph + '\n手动换行 next line'
+    const entries = [first, greeting, { ...greeting, id: 3, text: long }, { ...table, id: 4 }]
+    const term = screen(t, entries, { theme: 'one-dark', colors })
+    const frame = text => `\x1b[38;2;97;175;239m${text}\x1b[39m`
+    const edge = frame('│')
+    for (const [columns, epoch] of [[80, 1], [40, 1], [40, 2], [80, 2]]) {
+      const lines = await term.draw(columns, { entries, epoch })
+      const end = lines.findIndex((line, i) => i > 6 && line.endsWith('╯'))
+      assert.deepEqual(lines.slice(end + 1, end + 6), ['', ...answer])
+      assert.deepEqual(lines.slice(2, 7), ['', ...bubble.map(line => line.slice(80 - columns)), ''])
+      assert.ok(term.rows[3].endsWith(frame('╭────────╮')))
+      const content = []
+      for (const row of term.rows.slice(3, end + 1)) {
+        assert.doesNotMatch(row, /\x1b\[(?:4\d|10[0-7])[;m]/)
+        if (!row.includes('│')) continue
+        const [left, body, right] = row.split(edge)
+        assert.equal(right, '')
+        assert.match(left, /^ +$/)
+        const [, text] = body.match(new RegExp(`^ \\x1b\\[38;2;${rgb}m(.*)\\x1b\\[39m +$`))
+        content.push(text)
+      }
+      assert.equal(content.shift(), '你好呀')
+      assert.equal(content.pop(), '手动换行 next line')
+      assert.equal(content.length, columns === 80 ? 2 : 3)
+      assert.equal(content.join(''), paragraph)
+    }
+  })
+}
 
 test('连续两个用户气泡共用一行留白', async t => {
   const term = screen(t, [first, greeting, { ...greeting, id: 3, text: '再问下' }, { ...table, id: 4 }])

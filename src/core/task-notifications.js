@@ -1,3 +1,5 @@
+import { leadingLabels, scopeLabels } from './task-scope.js'
+import { taskBriefs } from './task-briefs.js'
 import { legacyOutcome } from './task-event.ts'
 import { reportSummary } from './report-summary.js'
 
@@ -11,7 +13,7 @@ function labels(text) {
     }
     if (ids.size >= 200) break
   }
-  return [...ids]
+  return scopeLabels(ids, text)
 }
 
 export function taskNotifications(db, events) {
@@ -47,7 +49,9 @@ export function taskNotifications(db, events) {
     const body = row.body.slice(direct?.length ?? 0).trim()
     const header = body.match(/^[【\[]([^\]】\n]{1,180})[】\]]/)?.[1]
     const title = header ?? body.split(/[\n。:：]/, 1)[0].slice(0, 160)
-    const ids = labels(title)
+    const leading = leadingLabels(body)
+    if (!leading.length && !header && !direct && labels(title).length) return
+    const ids = leading.length ? leading : header ? labels(title) : []
     const explicit = header?.match(/^(?:任务 )?([a-f0-9-]{36})$/)?.[1]
     const candidates = db.prepare('SELECT * FROM tracked_sends WHERE project=? AND cursor<? ORDER BY id DESC').all(row.lead, row.id)
     const tasks = new Map()
@@ -74,8 +78,11 @@ export function taskNotifications(db, events) {
     if (direct && explicit && explicit !== matched[0].task) return
     const result = reportSummary({ kind: row.kind, body })
     if (!result) return
+    // A receipt identifies the dispatch, but a multi-item dispatch also needs
+    // an explicit child label. Never assign an unlabelled result to a sibling.
+    if (known.size > 1 && !ids.length && !direct && !explicit) return
     const taskId = ids.length && /^[A-Z\d、，, ～~至–—-]+$/.test(title) ? title :
-      (ids.length ? ids : [...known]).join('、') || matched[0].task
+      (ids.length ? ids : known.size === 1 ? [...known] : []).join('、') || matched[0].task
     // A replay without an identifier must not be attributed to the next open task.
     const identified = direct || ids.length || explicit
     const follow = direct && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt.receipt)
@@ -132,5 +139,5 @@ export function taskNotifications(db, events) {
       throw Object.assign(Error('无效的通知编号'), { code: 'invalid_input' })
     return db.prepare(`UPDATE notifications SET shown=1 WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids).changes
   }
-  return { watermark, track, ingest, unread, acknowledge }
+  return { watermark, track, ingest, unread, acknowledge, briefs: taskBriefs(db, events) }
 }

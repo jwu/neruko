@@ -93,6 +93,31 @@ function review({ messages, tools }) {
   return JSON.parse(messages[1].content)
 }
 
+test('EVT-06 慢验收不延迟待决，展示后同号替换摘要，原通知保留已读状态', async t => {
+  const gate = Promise.withResolvers()
+  const { client, send, report, requests } = await sandbox(t, () => gate.promise)
+  const taskId = await send('检查 [DEP-09] 和 [TRACE] 调查')
+  const feed = await client.watchTaskBriefs()
+  const id = await report(JSON.stringify({ taskId, result: '[TRACE] 选设备', kind: 'ask', eventId: 'q' }), 'ask')
+  try {
+    await t.waitFor(() => assert.equal(feed.value[0]?.reportId, id))
+    const [row] = feed.value
+    assert.equal(row.taskId, 'TRACE')
+    assert.equal(row.status, 'decision')
+    assert.deepEqual((await client.watchNotifications()).value, [])
+    await client.ackNotifications([row.id])
+    gate.resolve('请选择测试设备')
+    await t.waitFor(() => assert.equal(feed.value[0]?.reviewed, true))
+    assert.deepEqual(feed.value, [{ ...row, shown: true, reviewed: true, summary: '请选择测试设备' }])
+    assert.equal(requests.length, 1)
+    assert.equal(review(requests[0]).taskId, taskId)
+    assert.deepEqual((await client.watchNotifications()).value, [])
+    assert.deepEqual((await client.call('pending')).map(item => item.id), [id])
+    await client.call('reply', { id, body: '设备一' })
+    await t.waitFor(() => assert.deepEqual(feed.value, []))
+  } finally { gate.resolve('请选择测试设备') }
+})
+
 test('EVT-04 同一批直连数据中的 ack 和结果按投递顺序关联', async t => {
   const { client, send, requests } = await sandbox(t, undefined, true)
   const id = await send('核对草稿。')

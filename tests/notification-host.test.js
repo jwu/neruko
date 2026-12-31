@@ -140,6 +140,72 @@ test('独立进程写入后主动推送，确认按通知编号生效，重连�
   await t.waitFor(() => assert.deepEqual(restored.value, []))
 })
 
+test('EVT-06 两个项目同号、一次派发两项交付，按各自最新回报恢复聊天', async t => {
+  const { client, lead, start, stop } = await sandbox(t)
+  for (const project of ['demo', 'other']) await lead(project)
+  await send(client, 'demo', '独立交付 DEP-09 与 TRACE 调查。')
+  await send(client, 'other', '[DEP-09] 核验安装包')
+  const feed = await client.watchTaskBriefs()
+  await report(client, 'demo', '[DEP-09] 正在开发。')
+  await report(client, 'demo', '已完成。')
+  assert.deepEqual((await client.watchTaskBriefs()).value, [])
+  const post = (taskId, eventId, kind, sequence, deployment = 'unknown') => report(client, 'demo',
+    JSON.stringify({ taskId, eventId, kind, sequence, deployment, result: eventId }), kind === 'ask' ? 'ask' : 'info')
+  const blocked = await post('TRACE', 'blocked', 'blocked', 1)
+  const question = await post('TRACE', 'question', 'ask', 2)
+  await Promise.all([post('DEP-09', 'candidate', 'finish', 1, 'not_deployed'),
+    report(client, 'other', '[DEP-09] 已部署。')])
+  await t.waitFor(() => assert.equal(feed.value.length, 3))
+  const find = task => feed.value.find(row => row.project === 'demo' && row.taskId === task)
+  const key = find('DEP-09').key
+  assert.equal(find('DEP-09').deployment, 'not_deployed')
+  assert.deepEqual(find('TRACE').pending, [question])
+  assert.deepEqual((await client.call('pending')).map(r => r.id), [question])
+  assert.equal(new Set(feed.value.map(row => row.key)).size, 3)
+  await client.ackNotifications(feed.value.map(row => row.id))
+  const deployed = await post('DEP-09', 'release', 'finish', 2, 'deployed')
+  assert.equal(await post('DEP-09', 'release', 'finish', 2, 'deployed'), deployed)
+  await assert.rejects(post('TRACE', 'release', 'finish', 2, 'deployed'), { code: 'invalid_input' })
+  await t.waitFor(() => assert.equal(find('DEP-09').deployment, 'deployed'))
+  assert.equal(find('DEP-09').key, key)
+  assert.equal(find('TRACE').shown, true)
+  await client.call('reply', { id: question, body: '继续' })
+  assert.ok(!(await client.watchTaskBriefs()).value.some(row => row.reportId === blocked))
+  const done = await report(client, 'demo', '[TRACE] 调查完成。')
+  // Sequence-bearing tasks must continue with a structured, ordered update.
+  const finish = await post('TRACE', 'recovered', 'finish', 3)
+  await t.waitFor(() => assert.equal(find('TRACE').reportId, finish))
+  assert.deepEqual(find('TRACE').pending, [])
+  assert.equal(feed.value.length, 3)
+  const raw = (await client.call('recent')).map(row => row.id)
+  for (const id of [blocked, question, deployed, done, finish]) assert.ok(raw.includes(id))
+  await client.ackNotifications(feed.value.filter(r => !r.shown).map(r => r.id))
+  await t.waitFor(() => assert.ok(feed.value.every(r => r.shown)))
+  await stop()
+  const restored = await start()
+  assert.deepEqual((await restored.watchTaskBriefs()).value, feed.value)
+  assert.deepEqual((await restored.watchTaskBriefs()).value, feed.value)
+})
+
+test('EVT-06 旧文本子任务在同一派发内独立恢复，重名委托不猜测', async t => {
+  const { client, lead } = await sandbox(t)
+  await lead('demo')
+  await send(client, 'demo', '[DEP-09] 部署检查，另交付 [TRACE] 调查')
+  const feed = await client.watchTaskBriefs()
+  await report(client, 'demo', '[DEP-09] 候选通过，未部署。')
+  await report(client, 'demo', '[TRACE] 阻塞：缺少记录。')
+  await t.waitFor(() => assert.deepEqual(feed.value.map(row => row.status), ['completed', 'blocked']))
+  const trace = feed.value[1].key
+  await report(client, 'demo', '[TRACE] 调查完成。')
+  await t.waitFor(() => assert.deepEqual(feed.value.map(row => row.status), ['completed', 'completed']))
+  assert.equal(feed.value[1].key, trace)
+  await send(client, 'demo', '[TRACE] 另一项调查')
+  await report(client, 'demo', '[TRACE] 部署成功。')
+  await assert.rejects(report(client, 'demo', JSON.stringify({ taskId: 'TRACE', eventId: 'x', kind: 'finish', result: '完成' })),
+    { code: 'invalid_input' })
+  assert.deepEqual((await client.watchTaskBriefs()).value, feed.value)
+})
+
 test('已答待决不重播，无编号重复结果不能完成下一项，直连回执不能冒用其他编号', async t => {
   const { client, lead } = await sandbox(t)
   let direct

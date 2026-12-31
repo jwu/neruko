@@ -93,6 +93,7 @@ export type Views = {
   watchConversation: ConversationView
   watchInbox: Operations['pending'][1]
   watchNotifications: NotificationView[]
+  watchTaskBriefs: (NotificationView & { key: string, shown: boolean, pending: number[] })[]
   watchActions: ActionView[]
 }
 export type CallArgs<M extends keyof Operations> = {} extends Operations[M][0]

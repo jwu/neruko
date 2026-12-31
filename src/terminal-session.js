@@ -1,3 +1,5 @@
+import { subscribeBriefs } from './terminal-notifications.js'
+
 // Keep one discovery in flight per connection, even if the Host stalls.
 function pollAgents(client, publish) {
   let stopped = false
@@ -61,7 +63,7 @@ export async function terminalSession(observe) {
   async function followOptional(client, method, target) {
     if (!client[method]) return
     try {
-      const next = await client[method]()
+      const next = method === 'watchNotifications' ? await subscribeBriefs(client) : await client[method]()
       if (client !== current || stopped) return next.stop()
       // The first snapshot can arrive after the user has already started typing.
       target.publish(next.value, true)

@@ -34,7 +34,8 @@ export function runtime(dir, { preview, link } = {}) {
     return actions.terminal({ kind: 'adopt', project, address: session.address })
   }
   const subscribers = new Set()
-  let lastNotices
+  const readers = new Set()
+  let lastNotices, lastBriefs
   const configured = existsSync(process.env.NERUKO_MODELS || join(homedir(), '.pi/agent/models.json'))
   const outgoing = new Set()
   async function apply(report, { summary, next }, signal) {
@@ -63,6 +64,14 @@ export function runtime(dir, { preview, link } = {}) {
       lastNotices = key
       for (const publish of subscribers) publish(rows)
     }
+    if (readers.size) {
+      const briefs = box.notifications.briefs()
+      const current = JSON.stringify(briefs)
+      if (current !== lastBriefs) {
+        lastBriefs = current
+        for (const publish of readers) publish(briefs)
+      }
+    }
     return rows
   }
   const listeners = new Set()
@@ -81,7 +90,7 @@ export function runtime(dir, { preview, link } = {}) {
   // A trusted local reporter may commit without going through this process.
   const timer = setInterval(() => {
     if (!started) return
-    try { box.tick(); if (queue || subscribers.size) notify(); if (listeners.size) refresh() } catch { console.error('检查提醒和收件箱失败，将重试') }
+    try { box.tick(); if (queue || subscribers.size || readers.size) notify(); if (listeners.size) refresh() } catch { console.error('检查提醒和收件箱失败，将重试') }
   }, 1000)
 
   async function call(method, params, signal) {
@@ -163,6 +172,14 @@ export function runtime(dir, { preview, link } = {}) {
     },
     async watch(method, publish, fail) {
       if (!started) start(false)
+      if (method === 'watchTaskBriefs') {
+        notify()
+        const rows = box.notifications.briefs()
+        lastBriefs = JSON.stringify(rows)
+        publish(rows)
+        readers.add(publish)
+        return () => readers.delete(publish)
+      }
       if (method === 'watchNotifications') {
         publish(notify())
         subscribers.add(publish)

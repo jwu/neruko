@@ -95,7 +95,7 @@ export function createClient(transport: Transport) {
   }
   function call<M extends keyof Operations>(method: M, ...args: CallArgs<M>): Promise<Operations[M][1]>
   function call(method: keyof Operations, params?: Operations[keyof Operations][0]) {
-    if (['unwatch', 'watchInbox', 'watchConversation', 'watchActions', 'watchNotifications'].includes(method))
+    if (['unwatch', 'watchInbox', 'watchConversation', 'watchActions', 'watchNotifications', 'watchTaskBriefs'].includes(method))
       return Promise.reject(Error('请使用客户端的订阅方法与订阅句柄'))
     return request(method, params)
   }
@@ -111,6 +111,7 @@ export function createClient(transport: Transport) {
     history,
     watchConversation: () => request('watchConversation', {}, true),
     watchInbox: () => request('watchInbox', {}, true),
+    watchTaskBriefs: () => request('watchTaskBriefs', {}, true),
     watchNotifications: () => request('watchNotifications', {}, true),
     ackNotifications: (ids: number[]) => call('ackNotifications', { ids }),
     watchActions: () => request('watchActions', {}, true),

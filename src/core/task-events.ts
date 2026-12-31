@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { installTaskScopes, scopeLabels, taskScope } from './task-scope.js'
 import { parseTaskEvent, type TaskEvent } from './task-event.ts'
 
 type Origin = { task: string, project: string, request: string, labels: string }
@@ -21,6 +22,7 @@ export function taskEvents(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS direct_reports(report INTEGER PRIMARY KEY, receipt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS followup_receipts(
       receipt TEXT PRIMARY KEY, action TEXT UNIQUE NOT NULL, report INTEGER UNIQUE)`)
+  installTaskScopes(db)
   const hasDispatch = () => db.prepare("SELECT 1 FROM sqlite_master WHERE name='dispatch_log'").get()
   function origin(project: string, task: string) {
     if (hasDispatch() && db.prepare('SELECT 1 FROM dispatch_log WHERE task=? AND stopped IS NOT NULL').get(task)) return
@@ -44,9 +46,11 @@ export function taskEvents(db: DatabaseSync) {
       WHERE task=? AND action=? AND NOT EXISTS (SELECT 1 FROM tracked_sends WHERE direct=?)`)
       .run(receipt, task, action, receipt)
   }
-  function record(report: number, project: string, source: Source, event: TaskEvent, review = true, receipt?: string) {
+  function record(report: number, project: string, source: Source, event: TaskEvent, review = true, receipt?: string, originalId?: string) {
     const { taskId, eventId, kind, sequence } = event
-    if (!origin(project, taskId)) return false
+    const task = origin(project, taskId)
+    if (!task) return false
+    const scope = review ? taskScope(scopeLabels(JSON.parse(task.labels), task.request), originalId, event.result) : null
     // Only a verified response to a successful follow-up has its own sequence.
     const follow = receipt && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt)
     if (follow) {
@@ -55,8 +59,9 @@ export function taskEvents(db: DatabaseSync) {
         .get(taskId, follow.action)) return false
     } else {
       const prior = db.prepare(`SELECT max(e.sequence) FILTER (WHERE r.report IS NULL) AS seq,
-        max(e.kind='finish' AND e.state<>'obsolete') AS finished FROM task_events e
-        LEFT JOIN followup_receipts r ON r.report=e.report WHERE e.task=?`).get(taskId)
+        max(e.kind='finish' AND e.state<>'obsolete') AS finished FROM scoped_events e
+        LEFT JOIN followup_receipts r ON r.report=e.report WHERE e.task=?
+        AND e.scope IS ?`).get(taskId, scope)
       if ((prior?.seq != null && (!sequence || sequence <= Number(prior.seq))) || (prior?.finished && kind !== 'finish')) return false
     }
     const saved = db.prepare(`INSERT OR IGNORE INTO task_events VALUES (?,?,?,?,?,?,?,?,?)`)
@@ -65,7 +70,9 @@ export function taskEvents(db: DatabaseSync) {
     if (follow) db.prepare('UPDATE followup_receipts SET report=? WHERE action=?').run(report, follow.action)
     if (kind === 'finish') {
       db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(taskId)
-      db.prepare(`UPDATE task_events SET state='obsolete' WHERE task=? AND report<>? AND kind<>'finish'`).run(taskId, report)
+      // Unknown reports share ordering limits but cannot resolve each other's questions.
+      if (scope !== null) db.prepare(`UPDATE task_events SET state='obsolete' WHERE report IN
+        (SELECT report FROM scoped_events WHERE task=? AND report<>? AND kind<>'finish' AND scope=?)`).run(taskId, report, scope)
     }
     return true
   }
@@ -89,17 +96,20 @@ export function taskEvents(db: DatabaseSync) {
         LEFT JOIN followup_receipts r ON r.action=f.action WHERE f.action=?`).get(event.eventId)
     if (reserved && (reserved.task !== originalId || reserved.address !== terminal ||
         reserved.status !== 'done' || reserved.receipt !== 'herdr/' + event.eventId)) throw invalid()
-    const previous = db.prepare('SELECT report,payload FROM task_events WHERE project=? AND task=? AND source=? AND event=?')
+    const labels: string[] = scopeLabels(JSON.parse(task.labels), task.request)
+    const scope = taskScope(labels, originalId, event.result)
+    if (labels.includes(originalId) && scope === null) throw invalid()
+    const previous = db.prepare('SELECT report,payload,scope FROM scoped_events WHERE project=? AND task=? AND source=? AND event=?')
       .get(project, task.task, source, event.eventId)
     if (previous) {
-      if (previous.payload !== JSON.stringify(event)) throw invalid()
+      if (previous.payload !== JSON.stringify(event) || previous.scope !== scope) throw invalid()
       return Number(previous.report)
     }
     const kind = event.kind === 'ask' ? 'ask' : 'info'
     const report = Number(db.prepare('INSERT INTO reports(lead,kind,body) VALUES(?,?,?)').run(project, kind, body).lastInsertRowid)
     const response = reserved ? 'herdr/' + event.eventId : receipt
-    if (!record(report, project, source, event, true, response)) throw invalid()
-    const display = JSON.parse(task.labels).join('、') || task.task
+    if (!record(report, project, source, event, true, response, originalId)) throw invalid()
+    const display = scope || (labels.length === 1 ? labels[0] : task.task)
     db.prepare('INSERT INTO notifications(reportId,project,taskId,status,summary,identity) VALUES(?,?,?,?,?,?)')
       .run(report, project, display, status[event.kind], [event.result, ...event.options].join(' ').slice(0, 500), `event:${report}`)
     return report

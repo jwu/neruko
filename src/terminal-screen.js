@@ -5,7 +5,7 @@ import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaki
 import { layoutAnswer } from './terminal-highlight.js'
 import { guardDecisionKeys } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
-import { watchBriefs } from './terminal-notifications.js'
+import { watchBriefs, reconcileBriefs, anchorBriefs, briefAlert } from './terminal-notifications.js'
 import { transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -391,7 +391,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   function notice(text, schedule = true) {
     if (closed) return
     notices.push({ text, after: view.entries.at(-1)?.id })
-    if (notices.length > 40) notices.splice(notices.findIndex(row => !row.notification), 1)
+    if (notices.filter(row => !row.taskKey).length > 40)
+      notices.splice(notices.findIndex(row => !row.notification && !row.taskKey), 1)
     dirty = true
     if (schedule) refresh()
   }
@@ -459,6 +460,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       append(block.lines)
     }
     positions.clear()
+    anchorBriefs(notices, held ?? view.entries)
     // The header must not disappear when the scrollbar takes the last column.
     const rows = header(pending).split('\n').filter(line => width(line) <= (output.columns || 80))
     rows.forEach((line, i) => {
@@ -604,7 +606,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const inFlight = !view.offline && (sending || decision?.sending)
     const failure = decision?.warning || (!decision?.active && deliveryError?.message)
     const hint = failure || (inFlight && !decision?.active && '发送中…')
-    const items = [hint, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !view.offline && !recovery && pagination,
+    const alert = briefs?.alert(briefs.lines.keys())
+    const items = [hint, recovery, alert && '⚠ ' + alert, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !view.offline && !recovery && pagination,
       !missing && !held && !following && 'Ctrl+End ↓', decision?.receipt].filter(Boolean)
     let rule = items.length ? ` ${items.join(' · ')} ` : ''
     let left = '', image = '', ruleSpace = columns
@@ -969,8 +972,13 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     pending = items.length
     invalidate()
   })
-  watchBriefs(client, rl, (lines, rows, acknowledge) => {
-    briefs = lines.length ? { lines: new Map(rows.map((row, i) => [row.id, lines[i]])), acknowledge } : undefined
+  watchBriefs(client, rl, (lines, rows, acknowledge, snapshot) => {
+    if (snapshot.length || notices.some(item => item.taskKey)) {
+      reconcileBriefs(notices, snapshot, view.entries.at(-1)?.id)
+      dirty = true
+    }
+    briefs = lines.length ? { lines: new Map(rows.map((row, i) => [row.id, lines[i]])), acknowledge,
+      alert: briefAlert(rows) } : undefined
     for (const item of notices) {
       if (item.notification && !briefs?.lines.has(item.notification)) delete item.notification
     }

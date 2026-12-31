@@ -54,8 +54,78 @@ async function terminal(t, rows, entries = [], initial = []) {
   await tick()
   await tick()
   return { input, client, notices, actions, lines, acks, calls, connect, done, text: () => text,
+    replace(entries) { update({ status: 'connected', client, conversation: { entries, before: null }, inbox: [] }) },
     disconnect: () => update({ status: 'disconnected' }) }
 }
+
+test('EVT-06 已读播报重连不重印，屏幕更新同一条，滚动时突出紧急变化', async t => {
+  const entries = Array.from({ length: 50 }, (_, id) => ({ id, role: 'assistant', text: '旧记录' + id }))
+  const dep = { ...report(1), key: 'a', taskId: 'DEP-09', shown: true, deployment: 'not_deployed', summary: '验收通过' }
+  const trace = { ...report(2), key: 'b', taskId: 'TRACE', shown: true, summary: '调查通过' }
+  const term = await terminal(t, 24, entries, [dep, trace])
+  const screen = () => term.lines.join('\n')
+  assert.match(screen(), /DEP-09.*未部署/)
+  assert.match(screen(), /TRACE.*调查通过/)
+  assert.deepEqual(term.acks, [])
+  term.input.write('保留草稿\x1b[D\x1b[5~')
+  await tick()
+  const old = term.lines.slice(0, 3)
+  const blocked = { ...report(3, 'blocked'), key: 'b', taskId: 'TRACE', shown: false, summary: '证据缺失' }
+  term.notices.push([dep, blocked])
+  await tick()
+  assert.deepEqual(term.lines.slice(0, 3), old)
+  assert.match(screen(), /⚠ 阻塞/)
+  assert.deepEqual(term.acks, [])
+  term.input.write('\x1b[1;5F')
+  await tick()
+  assert.match(screen(), /TRACE.*阻塞.*证据缺失/)
+  assert.doesNotMatch(screen(), /调查通过/)
+  assert.deepEqual(term.acks.map(a => a.ids), [[3]])
+  const ask = { ...blocked, id: 4, reportId: 8, status: 'decision', summary: '需要选择设备', pending: [8] }
+  term.notices.push([dep, ask])
+  await tick()
+  term.notices.push([dep, { ...ask, reviewed: true, shown: true, summary: '选哪台设备' }])
+  await tick()
+  assert.match(screen(), /待决.*选哪台设备/)
+  assert.equal(screen().match(/TRACE/g).length, 1)
+  term.disconnect()
+  term.connect({ ...term.client, watchTaskBriefs: () => feed([dep, { ...ask, shown: true }]) })
+  await tick()
+  await tick()
+  assert.equal(screen().match(/TRACE/g).length, 1)
+  assert.match(screen(), /保留草稿/)
+  assert.deepEqual(term.acks.map(a => a.ids), [[3], [4]])
+  assert.deepEqual(term.calls, [])
+})
+
+test('EVT-06 恢复已读历史保留最新对话，待决锚点滑出窗口后仍可见，新播报在末尾', async t => {
+  const history = Array.from({ length: 40 }, (_, i) => ({ ...report(i + 1), key: 'task' + i, shown: true }))
+  const pending = { ...report(41, 'decision'), key: 'q', shown: true, summary: '决定设备', pending: [45] }
+  const entries = id => [{ id, role: 'assistant', text: '前一轮' }, { id: id + 1, role: 'user', text: '最新提问' },
+    { id: id + 2, role: 'assistant', text: '最新答复' }]
+  const term = await terminal(t, 24, entries(1), [...history, pending])
+  assert.match(term.lines.join('\n'), /决定设备[\s\S]*最新提问[\s\S]*最新答复/)
+  term.replace(entries(5))
+  await tick()
+  assert.match(term.lines.join('\n'), /决定设备[\s\S]*最新提问[\s\S]*最新答复/)
+  term.notices.push([...history, pending, { ...report(42, 'failed'), key: 'new', shown: false, summary: '连接失败' }])
+  await tick()
+  assert.match(term.lines.join('\n'), /最新答复[\s\S]*连接失败/)
+  assert.deepEqual(term.acks.map(a => a.ids), [[42]])
+})
+
+test('EVT-06 逐行模式跳过已读快照，后续只输出变化', async t => {
+  const original = { ...report(1), key: 'a', shown: true }
+  const term = await terminal(t, undefined, [], [original])
+  const failed = { ...report(2, 'failed'), key: 'a', shown: false, summary: '设备掉线' }
+  term.notices.push([failed])
+  term.notices.push([{ ...failed, shown: true }])
+  await tick()
+  assert.doesNotMatch(term.text(), /候选1通过/)
+  assert.equal(term.text().match(/设备掉线/g).length, 1)
+  assert.match(term.text(), /⚠ .*失败/)
+  assert.deepEqual(term.acks.map(a => a.ids), [[2]])
+})
 
 test('EVT-04 慢验收与待决只展示一次，明确开发未部署，保留多行草稿', async t => {
   const term = await terminal(t, 24)

@@ -38,13 +38,14 @@ async function withActions(request) {
 function proposalTool(actions, review) {
   return defineTool({
     name: 'propose', replay: 'unsafe',
-    description: '用户明确委托时提交操作。adopt 传项目和完整地址。send 首次传项目和完整正文。' +
-      '仅 send 首发回应用户已看到的方案时标注 intent。结合上下文判断用户在回应什么。明确同意落实具体任务用 accept，本轮提交，不扩大范围。仅回答或确认事实是 answer，仅选择是 choice，拒绝或叫停是 cancel。未明确同意执行时不派发。' +
+    description: 'adopt 传项目和完整地址。send 首次传项目和完整正文。用户明确希望开发功能或修复问题（含你的 TUI）时，首轮即用 intent=request，无需专门交接措辞。仅讨论、意图不明或拒绝时不派发。' +
+      '回应用户已看到的方案时，明确同意落实具体任务用 accept，本轮提交，不扩大范围。仅回答或确认事实是 answer，仅选择是 choice，拒绝或叫停是 cancel。' +
       '以 Host 回执为准。方案选择和常规部署先核对，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时遵循 result，只澄清缺失项。事实回答、拒绝和复核失败无需追问，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
-      '跟进仍用 send，从 lookup actions 核对授权 taskId 和回执，成对传 taskId 和 followUp。progress 问进度、verify 要证据均不传 text，context 只传原派发轮用户任务全文或本轮明确补充的复现条件、复现步骤或版本原文。',
+      '跟进用 send，从 lookup actions 核对授权 taskId 和回执，成对传 taskId 和 followUp，省略 intent。progress 问进度、verify 要证据均不传 text。context 传本轮明确补充的复现条件、复现步骤或版本原文，不重发已派发的用户原文。' +
+      '本轮仅补充参考对象时，已投递的任务用 followUp=context，text 传本轮用户完整原文，不重新派发。上一轮明确需求尚未投递时可用 request 交 Host 核验。',
     parameters: { type: 'object', properties: {
       kind: { type: 'string', enum: ['adopt', 'send'] }, project: { type: 'string' },
-      intent: { type: 'string', enum: ['accept', 'answer', 'choice', 'cancel'] },
+      intent: { type: 'string', enum: ['request', 'accept', 'answer', 'choice', 'cancel'] },
       address: { type: 'string' }, text: { type: 'string' },
       followUp: { type: 'string', enum: ['progress', 'context', 'verify'] }, taskId: { type: 'string' },
     }, additionalProperties: false, required: ['kind', 'project'] },
@@ -53,7 +54,7 @@ function proposalTool(actions, review) {
       const { kind, project, address, text, followUp, taskId } = input
       const tracking = followUp !== undefined || taskId !== undefined
       if (intent !== undefined && (kind !== 'send' || tracking))
-        throw Error('intent 仅用于首次发信时回应可见方案')
+        throw Error('intent 仅用于首次发信')
       if (tracking && (kind !== 'send' || !followUp || !taskId?.trim()))
         throw Error('跟进须用 send 并同时指定 followUp 和 taskId')
       const needsText = kind === 'send' && (!tracking || followUp === 'context')

@@ -1,3 +1,4 @@
+import { followExisting, inspectRequest, mentionsReference, missingScope, outsideDevelopment, referenceOnly, requestVerdict, withheldRequest } from './direct-request.ts'
 import { checkedScope, guardContext, missingChoice, missingTarget, noAction } from './semantic-scope.ts'
 import type { Refusal } from './semantic-scope.ts'
 import type { Assessment, ReviewContext, Verdict } from './intent-review.ts'
@@ -9,6 +10,8 @@ type Binding = { name: string; address: string; version: number }
 type Evidence = {
   text: string
   review?: Promise<Verdict>
+  directReview?: Promise<Verdict>
+  attempted?: boolean
   visibleThrough: number | null
   previousRequest?: string
   bindings: Binding[]
@@ -88,9 +91,11 @@ export function dispatchPolicy(db: DatabaseSync) {
       if (followUp === 'context') {
         // Never copy tool results, assistant suggestions, or an arbitrary substring.
         const fact = prompt.match(/^(?:补充|补充信息|补充上下文)[：:]\s*(.+)$/)?.[1]
-        if (!(sameTurn && initial.confirmation?.level !== 'chat' && text === initial.text) && !(safeContext(text) && fact === text))
+        const reference = !sameTurn && text === prompt && referenceOnly(prompt)
+        const original = sameTurn && !current.directReview && initial.confirmation?.level !== 'chat' && text === initial.text
+        if (!reference && !original && !(safeContext(text) && fact === text))
           invalid('只能补充本任务中用户明确提供的原文')
-        body = `补充已知信息：${text}`
+        body = reference ? `补充参考：${prompt}` : `补充已知信息：${text}`
       } else {
         body = followUps[followUp]
         const request = followUp === 'progress' ? /^(?:请)?(?:查|问|看看|追问|跟进)?(?:一下)?(?:当前|任务)?进度(?:如何|怎么样|到哪了)?[？?。]?$/
@@ -107,21 +112,66 @@ export function dispatchPolicy(db: DatabaseSync) {
       return { current, turn, level: 'direct', initial, purpose: followUp, taskId, text: `[任务 ${taskId}] ${body}` }
     }
     if (!trusted) return turn ? { clarify: true } : undefined
-    if (/^(?:取消|算了|先不|不要|别发|停止|停下)/.test(turn.text.trim())) return { clarify: true }
+    current.attempted = true
+    if (/^(?:取消|算了|先不|不要|别发|停止|停下)/.test(turn.text.trim())) return noAction
     const visible = current.visibleThrough != null && turn.previous?.at(-1)?.id === current.visibleThrough
     const context = visible ? turn : { ...turn, previous: [] }
-    const choice = confirmationIntent(context, project, text)
-    if (choice && 'clarify' in choice) return { clarify: true }
     if (input.kind !== 'send') return
-    if (choice) return { current, turn, purpose: 'dispatch', text: choice.task, level: choice.level }
+    if (withheldRequest(turn.text)) return noAction
+    if (assessment && ['answer', 'cancel'].includes(assessment.intent)) return noAction
+    if (assessment?.intent === 'choice') return missingChoice
+    const choice = confirmationIntent(context, project, text)
+    if (choice && !('clarify' in choice)) {
+      if (choice.level === 'direct' && outsideDevelopment(choice.task)) return noAction
+      if (choice.level === 'direct' && current.bindings.some(row => row.name !== project &&
+          turn.text.toLowerCase().split(/[^\w.-]+/).includes(row.name.toLowerCase()))) return missingTarget
+      return { current, turn, purpose: 'dispatch', text: choice.task, level: choice.level }
+    }
+    if (assessment?.intent === 'request' && text)
+      return directRequest(current, context, project, assessment, signal)
+    if (referenceOnly(turn.text)) return followExisting
+    if (choice) return missingScope
     if (assessment) {
-      if (assessment.intent === 'choice') return missingChoice
-      if (assessment.intent !== 'accept' || !visible || !text) return noAction
+      if (mentionsReference.test(turn.text) || assessment.intent !== 'accept' || !visible || !text) return noAction
       return review(current, turn, project, text, assessment, signal)
     }
     // A reply cannot fall back to a model-authored popup when evidence is absent.
-    if ('intent' in input || !/(?:发消息|再发一次|讨论|让|交给|派给)/.test(turn.text) && turn.text.trim() !== text?.trim())
+    if ('intent' in input || !/(?:发消息|再发一次|让|交给|派给)/.test(turn.text) && turn.text.trim() !== text?.trim())
       return noAction
+  }
+
+  async function directRequest(current: Evidence, turn: Submission, project: string,
+      assessment: Assessment, signal?: AbortSignal): Promise<Plan | Refusal> {
+    let request = turn.text
+    let suggestion: number | undefined
+    const reference = referenceOnly(request)
+    if (reference) {
+      const user = turn.previous?.at(-2), assistant = turn.previous?.at(-1)
+      const priorId = current.previousRequest
+      const prior = priorId && turns.get(priorId)
+      if (!prior || user?.role !== 'user' || assistant?.role !== 'assistant' || prior.text !== user.text ||
+          prior.visibleThrough !== (turn.previous?.at(-3)?.id ?? null) || !(user.id < assistant.id && assistant.id < turn.id))
+        return missingScope
+      const priorAction = db.prepare('SELECT 1 FROM proposal_links WHERE request=?').get(priorId)
+      if (priorAction) return receipt.get(priorId, 'dispatch')?.status === 'done' ? followExisting : noAction
+      const original = prior.bindings.find(row => row.name === project)
+      const target = current.bindings.find(row => row.name === project)
+      if (!original || original.address !== target?.address || original.version !== target.version) return missingTarget
+      if (prior.attempted || withheldRequest(assistant.text) || referenceOnly(user.text)) return noAction
+      suggestion = assistant.id
+      request = user.text
+    }
+    const scope = inspectRequest(request, project, current.bindings.map(row => row.name))
+    if ('clarify' in scope) return scope
+    if (scope.popup) return reference ? noAction : { current, turn, purpose: 'dispatch', level: 'popup', text: request }
+    current.directReview ??= assessment.review({ request }, signal)
+    const verdict = await current.directReview
+    signal?.throwIfAborted()
+    if (turns.get(turn.requestId) !== current) return noAction
+    const refused = requestVerdict(request, scope.target, verdict)
+    if (refused) return refused
+    const text = reference ? request + '\n补充参考：' + turn.text : request
+    return { current, turn, purpose: 'dispatch', level: 'direct', text, suggestion }
   }
 
   async function review(current: Evidence, turn: Submission, project: string, body: string,

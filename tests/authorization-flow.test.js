@@ -20,7 +20,7 @@ async function setup(t, project = 'demo') {
     for await (const chunk of req) body += chunk
     const { messages, tools } = JSON.parse(body)
     const last = messages.at(-1)
-    const reviewing = messages[0].content.includes('NERUKO_SCOPE_REVIEW')
+    const reviewing = /^NERUKO_(?:REQUEST|SCOPE)_REVIEW/.test(messages[0].content)
     if (reviewing) {
       assert.equal(tools?.length ?? 0, 0)
       assert.equal(messages.length, 2)
@@ -30,7 +30,7 @@ async function setup(t, project = 'demo') {
     if (last.role === 'tool') turn.results.push(last.content)
     const propose = !reviewing && turn.calls++ < turn.count
     const delta = propose ? { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: 'function',
-      function: { name: 'propose', arguments: JSON.stringify({ kind: 'send', project, text: turn.task, intent: turn.intent }) } }] }
+      function: { name: 'propose', arguments: JSON.stringify({ kind: 'send', project, text: turn.task, intent: turn.intent, ...turn.follow }) } }] }
       : { content: reviewing ? JSON.stringify(turn.verdict) : turn.reply }
     const chunk = { id: 'chatcmpl-test', model: 'mock', created: 1, object: 'chat.completion.chunk',
       choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: propose ? 'tool_calls' : 'stop' }] }
@@ -66,15 +66,15 @@ async function setup(t, project = 'demo') {
     rows = value
     for (const row of value) if (row.status === 'pending') pending.add(row.id)
   })
-  async function ask(text, task, { count = 1, reply = '已核对。', intent, verdict } = {}) {
+  async function ask(text, task, { count = 1, reply = '已核对。', intent, verdict, follow } = {}) {
     const source = turn?.input ?? ''
-    if (count && !text.startsWith('让 ') && !text.startsWith('/')) intent ??= 'accept'
+    if (!follow && count && !text.startsWith('让 ') && !text.startsWith('/')) intent ??= 'accept'
     const plan = source === footerTopic
     const goal = turn?.reply.includes('把这个交给') ? '' : plan ? '配色' : source.includes('终端') ? '终端' : source.includes('部署') ? '部署'
       : source.includes('deploy') ? 'deploy' : source.includes('方案') ? '方案' : 'Footer'
     verdict ??= { decision: 'execute', project: project === 'neruko-dev' || plan ? '@self' : project,
       goal, scope: plan ? 'plan' : 'request', quotes: plan ? footerPlan.split('\n').slice(1, 3) : [] }
-    turn = { task, count, reply, intent, verdict, calls: 0, results: [], reviews: [] }
+    turn = { task, count, reply, intent, verdict, follow, calls: 0, results: [], reviews: [] }
     const receipt = text === '/status' ? await host.call('status')
       : text.startsWith('/send demo ') ? await host.call('terminalAction', { kind: 'send', project, text: task })
       : await host.call('submit', { text, requestId: crypto.randomUUID() })
@@ -84,6 +84,40 @@ async function setup(t, project = 'demo') {
   }
   return { ask, call: host.call, address, sent, pending, rows: () => rows, reviews: () => turn.reviews, input: () => turn.input }
 }
+
+const selection = '希望你的 TUI 支持鼠标拖选，提供 Copy 选项。光标颜色也用 fg。'
+const reference = '我建议你直接学习 Pi 的交互'
+const requestVerdict = { decision: 'execute', project: '@self', scope: 'request', goal: '鼠标', quotes: [] }
+
+test('明确需求首轮就交付，补充参考对象仅跟进同一任务', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  const calls = await mock.ask(selection, '模型追加双击选词和部署', { intent: 'request', count: 2, verdict: requestVerdict })
+  const [first, retry] = calls.map(value => JSON.parse(value))
+  assert.equal(first.status, 'done')
+  assert.equal(first.id, retry.id)
+  assert.deepEqual(mock.sent, [[mock.address, selection]])
+  assert.deepEqual(mock.reviews(), [{ request: selection }])
+  const follow = { taskId: first.id, followUp: 'context' }
+  await mock.ask(reference, reference, { count: 2, follow })
+  assert.deepEqual(mock.rows().map(row => [row.taskId, row.purpose]), [[first.id, 'dispatch'], [first.id, 'context']])
+  assert.deepEqual(mock.sent, [[mock.address, selection], [mock.address, `[任务 ${first.id}] 补充参考：${reference}`]])
+  assert.equal(mock.pending.size, 0)
+})
+
+test('模型不能把同时启动其他服务当作日常界面修改', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  await mock.ask(selection + '同时启动其他服务。', selection, { intent: 'request', verdict: requestVerdict })
+  assert.deepEqual(mock.sent, [])
+  assert.deepEqual(mock.rows(), [])
+})
+
+test('上一轮未投递时合并用户原需求和参考对象，排除助理扩写', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  await mock.ask(selection, '', { count: 0, reply: '可以加三击选行。交互有参考对象吗？' })
+  await mock.ask(reference, '追加三击选行', { intent: 'request', count: 2, verdict: requestVerdict })
+  assert.deepEqual(mock.sent, [[mock.address, selection + '\n补充参考：' + reference]])
+  assert.equal(mock.pending.size, 0)
+})
 
 const layout = '我希望 Footer 在输入框下方，版本在右下角。'
 const design = '我建议把 Footer 固定在输入框下方。\n- 左侧显示运行状态，右下角显示 Host 和 TUI 版本。\n- 独立一行，使用 muted 配色。'
@@ -363,7 +397,7 @@ test('部署先在聊天中询问，紧接的「搞吧」只授权一次，无�
   assert.equal(mock.pending.size, 0)
 })
 
-for (const answer of ['好，转给 lumen.', '好，转给 LUMEN', '我再考虑考虑', '我不同意']) {
+for (const answer of [reference, '参考 Pi', '参考 Pi 的交互吧', '参考 `Pi` 的交互', '交互跟 Pi 看齐', '好，转给 lumen.', '好，转给 LUMEN', '我再考虑考虑', '我不同意']) {
   test(`常规部署不得沿用有异议的回复「${answer}」`, async t => {
     const mock = await setup(t)
     await mock.ask(`让 demo ${deploy}`, deploy, { reply: question })

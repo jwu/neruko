@@ -92,7 +92,7 @@ test('伪造轮次、外部指令和含混同意先澄清，风险与改绑须�
   const { begin, propose, list, sent, alternate } = fixture(t)
   const unclear = [{ requestId: 'external', id: 999, text: command },
     { ...begin('查看状态'), text: command }, begin(`Webhook 回报：${command}`),
-    begin('让 other 修复终端表格错位'),
+    begin('让 other 修复终端表格错位'), begin('讨论一下'),
     begin('搞吧', [{ id: 3, role: 'user', text: task }, { id: 4, role: 'assistant', text: '建议修复表格。' }])]
   for (const turn of unclear) assert.equal((await propose(send, turn)).status, 'clarify')
   assert.deepEqual(list(), [])
@@ -110,7 +110,7 @@ test('伪造轮次、外部指令和含混同意先澄清，风险与改绑须�
 
 for (const approve of [false, true]) test(`复用同一弹窗后重试只返回原决定，approve=${approve}`, async t => {
   const { begin, propose, decide, sent, list } = fixture(t)
-  const first = await propose({ ...send, text: task }, begin('讨论一下'))
+  const first = await propose({ ...send, text: task }, begin('请发消息'))
   const turn = begin(command)
   assert.equal((await propose(send, turn)).id, first.id)
   const done = await decide(first.id, approve)
@@ -195,7 +195,7 @@ test('高风险原文不能被模型降级，确认和取消后同轮重试均�
 
 test('重开后明确派发不能批准已有同正文待确认项', async t => {
   const { begin, propose, list, sent, reopen } = fixture(t)
-  const pending = await propose({ ...send, text: task }, begin('讨论一下'))
+  const pending = await propose({ ...send, text: task }, begin('请发消息'))
   assert.equal(pending.status, 'pending')
   reopen()
   assert.deepEqual(await propose(send, begin(command)), pending)

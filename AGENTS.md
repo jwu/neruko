@@ -18,6 +18,7 @@
 | 拆分、委派和独立复核 | [角色与交接](specs/lead.md) | [从需求到交付](workflows/change.md) |
 | 对话、人格、模型权限和持久化 | [对话](specs/conversation.md) | [验证](workflows/verify.md) |
 | 设计多位 Lead 和跨用户协作 | [协作设计目标](ROADMAP.md#协作设计目标)、[本机信任范围](specs/authorization.md#本机信任范围) | [从需求到交付](workflows/change.md) |
+| 设计只读查看 Herdr Lead | [接口提案](specs/lead-read.md) | [模拟走读](workflows/lead-read.md) |
 | 项目发现、启动、通信 | [项目与 Lead](specs/projects.md) | [验证](workflows/verify.md) |
 | 任务事件 | [任务事件设计](specs/task-events.md)、[聊天播报](specs/task-briefs.md) | [任务事件开发](workflows/task-events.md)、[播报验证](workflows/task-briefs.md) |
 | 订阅、事件、收件箱与提醒 | [事件与时间](specs/events.md) | [验证](workflows/verify.md) |

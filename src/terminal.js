@@ -276,6 +276,7 @@ async function chat(client, getTheme, preview, update) {
     const header = count => opening(count, theme, paint)
     let print
     if (full) {
+      if (!preview) client.watchAgentCount?.()
       if (!preview && client.watchActions) {
         actions = await client.watchActions()
         actions.decide = (id, approve) => client.decideAction(id, approve)

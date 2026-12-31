@@ -20,7 +20,7 @@ function screen(t, entries, settings) {
   const rows = []
   let cursor
   const output = Object.assign(new EventEmitter(), {
-    columns: 80, rows: 24, getColorDepth: () => 24,
+    columns: 80, rows: 26, getColorDepth: () => 24,
     write(frame) {
       // Apply only replaced rows, retaining SGR for background checks.
       for (const [, row, line] of frame.matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g)) {
@@ -46,9 +46,9 @@ function screen(t, entries, settings) {
       await setImmediate()
       const lines = rows.map(plain)
       for (const line of lines) assert.ok(width(line) <= columns, line)
-      assert.match(lines.at(-3), /[▀▄]/)
-      assert.match(lines.at(-2), /^───/)
-      assert.equal(lines.at(-1), '> 提醒我')
+      assert.match(lines.at(-5), /[▀▄]/)
+      assert.match(lines.at(-4), /^───/)
+      assert.equal(lines.at(-3), '> 提醒我')
       assert.deepEqual(cursor, [24, 7])
       return lines
     },
@@ -138,22 +138,22 @@ test('长气泡随窗口重排，流式回答和历史回放保留换行、完�
     assert.equal(body.join(''), paragraph)
     for (const row of body) assert.doesNotMatch(row.replaceAll('👩🏽‍💻', ''), /[👩🏽‍💻]/u)
     assert.deepEqual(lines.slice(end + 1, end + 6), ['', ...answer])
-    assert.ok(lines.slice(end + 6, -5).every(line => line === ''))
+    assert.ok(lines.slice(end + 6, -7).every(line => line === ''))
   }
 })
 
 test('40 列刚好出现滚动条时重复刷新不改变气泡宽度', async t => {
   const entries = [{ ...greeting, text: '中'.repeat(197) }]
   const term = screen(t, entries)
-  const narrow = (await term.draw(40)).slice(0, -5)
+  const narrow = (await term.draw(40)).slice(0, -7)
   assert.ok(narrow.some(line => line.includes('┃')))
-  for (let i = 0; i < 3; i++) assert.deepEqual((await term.draw(40, { entries })).slice(0, -5), narrow)
+  for (let i = 0; i < 3; i++) assert.deepEqual((await term.draw(40, { entries })).slice(0, -7), narrow)
   await term.draw(80)
-  assert.deepEqual((await term.draw(40)).slice(0, -5), narrow)
+  assert.deepEqual((await term.draw(40)).slice(0, -7), narrow)
 })
 
 test('显式左对齐无框用户消息和自定义助理标题仍生效', async t => {
   const term = screen(t, [greeting, table], { bubbles: { user: 'plain', userAlign: 'left', heading: '助手:' } })
   const lines = await term.draw(80)
-  assert.deepEqual(lines.slice(1, -5).filter(Boolean), ['你好呀', '助手: ## 状态', ...answer.slice(1)])
+  assert.deepEqual(lines.slice(1, -7).filter(Boolean), ['你好呀', '助手: ## 状态', ...answer.slice(1)])
 })

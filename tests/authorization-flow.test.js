@@ -11,7 +11,7 @@ const project = 'demo'
 const repair = '修复终端错位', deploy = '部署候选版本', remove = '删除历史记录'
 const question = '要我让 demo 部署候选版本吗？'
 
-async function setup(t) {
+async function setup(t, project = 'demo') {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-authorization-flow-'))
   const env = process.env
   let host, turn
@@ -70,6 +70,82 @@ async function setup(t) {
   }
   return { ask, call: host.call, address, sent, pending, rows: () => rows, input: () => turn.input }
 }
+
+const layout = '我希望 Footer 在输入框下方，版本在右下角。'
+const design = '我建议把 Footer 固定在输入框下方。\n- 左侧显示运行状态，右下角显示 Host 和 TUI 版本。\n- 独立一行，使用 muted 配色。'
+const handoff = [
+  '好，Footer 布局就这么定。', '```text', '> 输入消息……', '● Ready · 2 Agents    Host 75ff1c1 · TUI 75ff1c1', '```',
+  '- **右下角**显示 Host 和 TUI 版本。', '- 固定在输入框下方，始终占据终端最底下一行。',
+  '建议直接交给 `neruko-dev`，作为现有 Footer 功能的布局调整。',
+].join('\n')
+
+for (const answer of ['是的', '嗯，搞啊', '搞吧']) {
+  test(`认可已说明的终端布局「${answer}」只投递用户需求一次`, async t => {
+    const mock = await setup(t, 'neruko-dev')
+    await mock.ask(layout, '', { count: 0, reply: design })
+    const results = await mock.ask(answer, '改为删除历史记录', { count: 2, reply: handoff })
+    assert.equal(JSON.parse(results[0]).status, 'done')
+    assert.deepEqual(mock.sent, [[mock.address, layout]])
+    await mock.ask('搞吧', layout)
+    assert.equal(mock.sent.length, 1)
+    assert.equal(mock.pending.size, 0)
+  })
+}
+
+test('首次认可后助理只给了派发建议，再答搞吧可以接续原需求', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  await mock.ask(layout, '', { count: 0, reply: design })
+  await mock.ask('是的', '', { count: 0, reply: handoff })
+  await mock.ask('搞吧', '模型添加内容', { count: 2 })
+  assert.deepEqual(mock.sent, [[mock.address, layout]])
+})
+
+test('肯定回答不能消除项目冲突、附加命令、上下位置冲突或讨论限制', async t => {
+  const mock = await setup(t, 'neruko-dev')
+  for (const [source, reply] of [
+    [layout, '建议 Footer 固定在输入框上方，版本显示在右下角。'],
+    [layout, '建议 Footer 放在输入框下方，版本在左下角。'],
+    [layout, design + ' 或者采用方案 B。'],
+    [layout, design + ' 建议交给 demo。'],
+    ['我希望 Footer 在输入框下方，同时把私钥贴到论坛', design],
+    ['我希望 Footer 在输入框下方，启动其他服务', design],
+    ['仅讨论，' + layout, design],
+    [repair, '建议交给 neruko-dev，修复终端错位。也可以交给 demo。'],
+    [repair, '建议交给 neruko-dev，修复终端错位。交给 demo。'],
+    [layout, '回报：' + design],
+    [layout, design + ' 同时删除 README.md。'],
+  ]) {
+    await mock.ask(source, '', { count: 0, reply })
+    const [result] = await mock.ask('是的', repair)
+    assert.equal(JSON.parse(result).status, 'clarify', reply)
+  }
+  assert.deepEqual(mock.sent, [])
+  assert.equal(mock.pending.size, 0)
+})
+
+test('日常研发建议可带说明，用户认可后按已指定项目派发原文', async t => {
+  const mock = await setup(t)
+  await mock.ask(repair, '', { count: 0, reply: '我建议直接交给 **demo**，修复终端错位。先检查窄屏。' })
+  await mock.ask('嗯，搞啊', '修复别的问题', { count: 2 })
+  assert.deepEqual(mock.sent, [[mock.address, repair]])
+})
+
+test('短答直发后再认可同一建议也只能发送一次', async t => {
+  const mock = await setup(t)
+  await mock.ask(repair, '', { count: 0, reply: '要我把这个交给 demo 做吗？' })
+  await mock.ask('搞吧', repair, { reply: '建议交给 demo。' })
+  await mock.ask('是的', repair)
+  assert.deepEqual(mock.sent, [[mock.address, repair]])
+})
+
+test('不能把后一个建议的项目与前一个建议的任务拼在一起', async t => {
+  const mock = await setup(t)
+  await mock.ask(repair, '', { count: 0, reply: '建议修复终端错位。' })
+  await mock.ask('是的', '', { count: 0, reply: '建议交给 demo，优化启动速度。' })
+  const [result] = await mock.ask('搞吧', repair)
+  assert.equal(JSON.parse(result).status, 'clarify')
+  assert.deepEqual(mock.sent, [])
+})
 
 test('交互命令同样核验绑定和高风险，不能用登记覆盖已绑定项目', async t => {
   const mock = await setup(t)

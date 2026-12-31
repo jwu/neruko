@@ -13,7 +13,7 @@ const changeAccess = /(?:修改|变更|更改|调整|提升|提高|开放|放开
 const changeAccessEnglish = /\b(?:change|modify|elevate|give|enable|add|remove)\b.{0,32}\b(?:permissions?|privileges?|admin|root access|write access)\b/i
 
 const sensitive = /密钥|秘钥|私钥|机密|密码|凭据|令牌|隐私|敏感|个人信息|用户信息|客户信息|客户名单|用户名单|个人数据|客户数据|用户数据|真实数据|通讯录|身份证|手机号|\.env\b|\b(?:tokens?|passwords?|secrets?|credentials?|api[ _-]?keys?|private keys?|cookies?|pii|(?:user|customer|personal|sensitive) data)\b/i
-const disclose = /外发|发往|发出|发送|发给|发到|转发|传给|传到|上传|上报|共享|分享|公开|公布|导出|附上|贴出|推送|泄露|\b(?:send|forward|upload|email|export|publish|share|post|attach|disclose|expose)\b/i
+const disclose = /外发|发往|发出|发送|发给|发到|转发|传给|传到|上传|上报|共享|分享|公开|公布|导出|附上|贴出|贴到|贴至|推送|泄露|\b(?:send|forward|upload|email|export|publish|share|post|attach|disclose|expose)\b/i
 
 const billing = /按量计费|产生费用|收取费用|(?:购买|下单|付款|扣款|扣费|充值|续费|转账|付费)(?!按钮|页|文案|界面|功能|模块)|收费(?:接口|服务|资源|项目)|(?:开通|启用|开始)(?:计费|收费)|支付\s*\d/i
 const billingEnglish = /\b(?:buy|purchase|pay for|charge (?:my|the)|paid (?:plan|service|api|subscription)|renew (?:the )?subscription)\b/i

@@ -38,7 +38,7 @@ function proposalTool(actions) {
   return defineTool({
     name: 'propose', replay: 'unsafe',
     description: '用户明确委托时提交操作。adopt 传项目和完整地址。send 首次传项目和完整正文。' +
-      '以 Host 回执为准。明确的日常研发可直发，方案和常规部署先提交提议，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时先澄清，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
+      '以 Host 回执为准。明确的日常研发可直发。用户刚认可你整理的明确研发方案（如「是的」「嗯，搞啊」），立即用用户原需求提议，不追加确认。方案选择和常规部署先提交提议，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时先澄清，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
       '跟进仍用 send，从 lookup actions 核对授权 taskId 和回执，成对传 taskId 和 followUp。progress 问进度、verify 要证据均不传 text，context 只传原派发轮用户任务全文或本轮明确补充的复现条件、复现步骤或版本原文。',
     parameters: { type: 'object', properties: {
       kind: { type: 'string', enum: ['adopt', 'send'] }, project: { type: 'string' },

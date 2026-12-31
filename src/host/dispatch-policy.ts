@@ -105,6 +105,7 @@ export function dispatchPolicy(db: DatabaseSync) {
     if (choice && 'clarify' in choice) return { clarify: true }
     if (input.kind !== 'send' || !choice) return
     const plan: Plan = { current, turn, purpose: 'dispatch', text: choice.task, level: choice.level }
+    if (choice.level === 'direct') plan.suggestion = choice.suggestion
     if (choice.level === 'chat' && choice.suggestion) {
       plan.suggestion = choice.suggestion
       const offer = [...turns.values()].find(item => item.offer?.entry === choice.source)?.offer
@@ -114,11 +115,18 @@ export function dispatchPolicy(db: DatabaseSync) {
       } else {
         // An assistant may have asked an exact question without using a tool.
         // Require the user's own adjacent instruction and its original binding.
-        const previous = current.previousRequest === undefined ? undefined : turns.get(current.previousRequest)
+        const prior = (evidence: Evidence) => evidence.previousRequest === undefined ? undefined : turns.get(evidence.previousRequest)
+        let previous = prior(current)
+        if (choice.resumed) {
+          if (!previous || previous.text !== context.previous?.at(-2)?.text || previous.visibleThrough !== choice.suggestion)
+            return { clarify: true }
+          previous = prior(previous)
+        }
         const original = previous?.bindings.find(row => row.name === project)
         const target = current.bindings.find(row => row.name === project)
         if (!original || original.version !== target?.version || original.address !== target.address ||
-            previous?.text !== context.previous?.at(-2)?.text || previous?.visibleThrough !== (context.previous?.at(-3)?.id ?? null))
+            previous?.text !== context.previous?.at(choice.resumed ? -4 : -2)?.text ||
+            (!choice.resumed && previous?.visibleThrough !== (context.previous?.at(-3)?.id ?? null)))
           return { clarify: true }
       }
     }

@@ -38,7 +38,9 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   await setImmediate()
   const before = rows.map(plain)
   assert.ok(before.includes('Neruko: 已找到项目。'))
-  assert.equal(before.at(-1), '> 继续核对')
+  assert.equal(before.at(-3), '> 继续核对')
+  assert.equal(before.at(-1), '● Ready')
+  assert.equal(rows.at(-1), painter(colors, 24)('muted', '● Ready'))
   actions.update([row])
   await setImmediate()
   const lines = rows.map((line, i) => {
@@ -56,7 +58,7 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   assert.ok(plain(rows[chat]).startsWith(before[chat]))
   assert.ok(top >= 0 && bottom > top, lines.join('\n'))
   assert.deepEqual(lines.slice(0, top), before.slice(0, top))
-  assert.equal(lines.at(-1), before.at(-1))
+  assert.deepEqual(lines.slice(-3), before.slice(-3))
   const panel = lines.slice(top, bottom + 1)
   for (const line of panel.slice(1, -1)) {
     assert.match(line.trim(), /^│.*│$/)

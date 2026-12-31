@@ -1,10 +1,44 @@
+// Keep one discovery in flight per connection, even if the Host stalls.
+function pollAgents(client, publish) {
+  let stopped = false
+  const timerFor = (fn, ms) => setTimeout(fn, ms).unref()
+  let timer = timerFor(refresh, 1000)
+  async function refresh() {
+    timer = timerFor(() => publish(undefined), 30_000)
+    let count
+    try {
+      const rows = await client.call('discover')
+      if (Array.isArray(rows) && rows.every(row => typeof row?.address === 'string' && row.address.trim())) count = rows.length
+    } catch {
+      // Discovery is optional. An unavailable Host cannot report a reliable zero.
+    }
+    if (stopped) return
+    clearTimeout(timer)
+    timer = timerFor(refresh, 30_000)
+    publish(count)
+  }
+  return () => { stopped = true; clearTimeout(timer) }
+}
+
 // Keep readline and the screen subscribed while the SDK replaces both views.
 export async function terminalSession(observe) {
   const ready = Promise.withResolvers()
   let current = null, lastView, epoch = -1, stopped = false
+  let countAgents = false, stopAgents, agentCount
+  function resetAgents() {
+    stopAgents?.()
+    agentCount = undefined
+    if (!countAgents || !current || stopped) return
+    stopAgents = pollAgents(current, count => {
+      if (agentCount === count) return
+      agentCount = count
+      conversation.publish({ ...conversation.value, agentCount })
+    })
+  }
   function stop() {
     if (stopped) return
     stopped = true
+    stopAgents?.()
     watch.stop()
   }
   function subscription(value) {
@@ -45,9 +79,10 @@ export async function terminalSession(observe) {
     if (state.status === 'disconnected') {
       if (!current) return
       current = null
+      resetAgents()
       actions.publish([])
       notifications.publish([])
-      conversation.publish({ ...conversation.value, offline: true })
+      conversation.publish({ ...conversation.value, offline: true, agentCount })
       return
     }
     if (state.client !== current || state.conversation !== lastView) {
@@ -55,11 +90,12 @@ export async function terminalSession(observe) {
         epoch++
         if (current) notifications.publish([])
         current = state.client
+        resetAgents()
         followOptional(current, 'watchActions', actions)
         followOptional(current, 'watchNotifications', notifications)
       }
       lastView = state.conversation
-      conversation.publish({ ...lastView, offline: false, epoch })
+      conversation.publish({ ...lastView, offline: false, epoch, agentCount })
     }
     if (state.inbox !== inbox.value) inbox.publish(state.inbox)
   })
@@ -67,6 +103,11 @@ export async function terminalSession(observe) {
   await ready.promise
   return {
     get current() { return current },
+    watchAgentCount() {
+      if (countAgents) return
+      countAgents = true
+      resetAgents()
+    },
     watchConversation: () => conversation,
     watchInbox: () => inbox,
     watchActions: () => actions,

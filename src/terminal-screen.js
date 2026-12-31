@@ -19,6 +19,25 @@ function fitLine(text, columns) {
   return line
 }
 
+function footer(view, pending, submitted, columns, paint, versions) {
+  const status = view.offline ? '离线，正在重连' : view.failed ? 'Failed' : view.running || submitted ? 'Running' : 'Ready'
+  const items = [`● ${status}`]
+  if (!view.offline && view.agentCount !== undefined) {
+    items.push(`${view.agentCount} Agent${view.agentCount === 1 ? '' : 's'}`)
+  }
+  if (view.queued) items.push(`排队 ${view.queued}`)
+  if (pending) items.push(`待决 ${pending}`)
+  let left = items.join(' · ')
+  if (width(left) > columns) {
+    if (view.offline) items[0] = '● 离线'
+    while (items.length > 1 && width(items.join(' ')) > columns) items.pop()
+    left = fitLine(items.join(' '), columns)
+  }
+  const room = columns - width(left)
+  const right = versions?.footer(room, paint) ?? ''
+  return paint('muted', left) + (right ? ' '.repeat(room - width(right)) + right : '')
+}
+
 function wrap(text, columns) {
   const lines = []
   for (const paragraph of clean(text).split('\n')) {
@@ -351,12 +370,14 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
 
   function viewport(columns, height) {
     // Keep the preview label outside both scrollback and the status divider.
+    // Reserve the bottom row first, then the lower rule, always leaving a draft row.
+    const footerRows = Math.min(2, height - 1)
     const labels = []
     if (banner) {
       for (const word of banner.split(' ')) {
         const last = labels.length - 1
         if (last >= 0 && labels[last].length + word.length + 1 <= columns) labels[last] += ' ' + word
-        else if (labels.length < height - 1) labels.push(word.slice(0, columns))
+        else if (labels.length < height - footerRows - 1) labels.push(word.slice(0, columns))
         else break
       }
     }
@@ -365,7 +386,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       input.lines.unshift(...labels.map(line => paint('warning', line)))
       input.row += labels.length
     }
-    const available = Math.max(0, height - input.lines.length - 1)
+    const available = Math.max(0, height - footerRows - input.lines.length - 1)
     const perched = characters && columns >= 36 && available >= 8
     const status = activity(view, columns, perched)
     const active = Boolean(status || submitted)
@@ -434,10 +455,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (following) unread = false
     const pagination = nearTop && (loading ? '正在加载历史' : loadFailed ? '读取失败，上翻重试'
       : !start && view.before === null && '已到开头')
-    const recovery = view.offline ? '离线，正在重连' : held || restore ? '正在恢复阅读位置' : missing && '原记录不可用'
-    const items = [decision?.warning, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !recovery && pagination,
-      !missing && !held && !following && 'Ctrl+End ↓',
-      view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`, decision?.receipt].filter(Boolean)
+    const recovery = !view.offline && (held || restore ? '正在恢复阅读位置' : missing && '原记录不可用')
+    const items = [decision?.warning, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !view.offline && !recovery && pagination,
+      !missing && !held && !following && 'Ctrl+End ↓', decision?.receipt].filter(Boolean)
     let rule = items.length ? ` ${items.join(' · ')} ` : ''
     let left = '', image = '', ruleSpace = columns
     if (avatar !== undefined) {
@@ -457,7 +477,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         const indent = graphics ? edge + 2 : 2
         lines[labelRow] += ' '.repeat(indent) + paint('info', caption)
       }
-      // Move counters that cannot fit on the divider up alongside the portrait.
+      // Move extra notices alongside the portrait if the divider is full.
       if (width(rule) > ruleSpace) {
         const slots = [lines.length - 3, lines.length - 2, lines.length - 1].filter(i => !caption || i !== labelRow)
         while (width(rule) > ruleSpace && slots.length && items.length > 1) {
@@ -475,14 +495,20 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       rule = items.join(separator)
       if (width(rule) > ruleSpace) rule = fitLine(!recovery && loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
     }
-    if (height > input.lines.length) {
+    if (height > input.lines.length + 2) {
       const available = columns - width(left) - width(rule)
-      const version = versions?.footer(ruleSpace - width(rule), paint) ?? ''
-      lines.push(left + paint('info', '─'.repeat(available - width(version))) + paint('warning', rule) + version)
+      lines.push(left + paint('info', '─'.repeat(available)) + paint('warning', rule))
     }
+    // A stacked popup needs five rows. On very short screens lend it the
+    // lower rule, keeping both the draft and the footer outside the overlay.
+    const borrowRule = decision?.active && lines.length < 5 && height >= 3
+    if (borrowRule) lines.push('')
     const cursorRow = lines.length + input.row + 1
-    lines.push(...input.lines)
+    lines.push(input.lines[0])
     decision?.overlay(lines, columns, room)
+    lines.push(...input.lines.slice(1))
+    if (height >= 3 && !borrowRule) lines.push(paint('info', '─'.repeat(columns)))
+    if (height >= 2) lines.push(footer(view, pending, submitted, columns, paint, versions))
     render(lines, image, cursorRow, input.cursor + 1)
     if (showBriefs) {
       const visible = [...briefs.lines.keys()].filter(id => positions.get(id) >= start && positions.get(id) < start + room)

@@ -117,7 +117,7 @@ test('Esc 取消当前请求，恢复草稿和光标，下一项留在 Ctrl+G', 
   assert.doesNotMatch(closed, /确认 Enter/)
   assert.equal(s.rl.line, '草稿')
   assert.equal(s.rl.cursor, 1)
-  assert.match(s.frame(), /\x1b\[24;5H$/)
+  assert.match(s.frame(), /\x1b\[22;5H$/)
   assert.deepEqual(s.calls, [['b', false]])
   assert.match(await s.show(open + '\r'), /发送消息给 sample/)
   assert.deepEqual(s.calls, [['b', false]])
@@ -292,7 +292,7 @@ test('POP-04 上翻历史中弹窗居中，保留两侧、页外内容、草稿�
   s.conversation.update({ entries })
   await s.show('中间草稿' + left)
   const before = (await s.show('\x1b[5~')).split('\n')
-  assert.match(before.at(-2), /Ctrl\+End/)
+  assert.match(before.at(-4), /Ctrl\+End/)
   const cursor = () => s.frame().match(/\x1b\[\d+;\d+H$/)?.[0]
   const position = cursor()
   s.actions.update([{ ...send, text: '第一段\n' + '长文\n'.repeat(25) + '末尾' }])
@@ -300,7 +300,7 @@ test('POP-04 上翻历史中弹窗居中，保留两侧、页外内容、草稿�
   const top = first.findIndex(line => line.includes('操作确认'))
   const bottom = first.findIndex(line => line.includes('╰'))
   assert.ok(top >= 0 && bottom > top)
-  assert.equal(top, Math.floor((21 - (bottom - top + 1)) / 2))
+  assert.equal(top, Math.floor((19 - (bottom - top + 1)) / 2))
   function background(rows) {
     for (let i = 0; i < rows.length; i++) {
       if (i < top || i > bottom) assert.equal(rows[i], before[i])
@@ -320,8 +320,8 @@ test('POP-04 上翻历史中弹窗居中，保留两侧、页外内容、草稿�
   assert.match(last[bottom], /╰/)
   background(last)
   const closed = (await s.show('\x1b[27u')).split('\n')
-  assert.deepEqual(closed.slice(0, -2), before.slice(0, -2))
-  assert.equal(closed.at(-1), before.at(-1))
+  assert.deepEqual(closed.slice(0, -4), before.slice(0, -4))
+  assert.deepEqual(closed.slice(-3), before.slice(-3))
   assert.equal(cursor(), position)
   assert.equal(s.rl.cursor, 3)
   assert.deepEqual(s.calls, [['a', false]])
@@ -335,7 +335,7 @@ test('POP-04 Ctrl+G 和关闭同帧的导航不改变临界高度的上翻位置
   await s.show('保留输入' + left)
   const before = (await s.show('\x1b[1;5H')).split('\n')
   assert.match(before[1], /记录0/)
-  assert.match(before.at(-2), /Ctrl\+G.*Ctrl\+End/)
+  assert.match(before.at(-4), /Ctrl\+G.*Ctrl\+End/)
   await s.show(open)
   const after = (await s.show('\x03\x1b[1;5F')).split('\n')
   assert.deepEqual(after, before)
@@ -348,7 +348,7 @@ test('POP-04 Ctrl+G 和关闭同帧的导航不改变临界高度的上翻位置
 
 test('消息逐行标记，主动翻到末页也能确认当前请求', async t => {
   const s = screen(t, [{ ...send, text: '第一行\n[确认]\n\n' + '正文\n'.repeat(12) + '最后一行' }])
-  s.output.rows = 15
+  s.output.rows = 17
   s.output.emit('resize')
   const first = await s.show(open)
   assert.match(first, /│ 第一行.*\n.*│ \[确认\]/)
@@ -463,7 +463,8 @@ test('窄屏完整翻阅正文，转义控制字符，过小窗口禁决', async
   Object.assign(s.output, { columns: 16, rows: 7 })
   s.output.emit('resize')
   let page = await s.show(open), all = page
-  for (let i = 0; i < 40 && !page.includes('末尾'); i++) {
+  assert.deepEqual(page.split('\n').slice(-2), ['> ', '● Ready'])
+  for (let i = 0; i < 80 && !page.includes('末尾'); i++) {
     page = await s.show('\x1b[6~')
     all += '\n' + page
   }

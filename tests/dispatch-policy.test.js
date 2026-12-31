@@ -157,6 +157,20 @@ test('有歧义、取消、变更绑定和模型扩写均不能沿用方案授�
   assert.deepEqual(list(), [])
 })
 
+test('自然认可需要原绑定和提交时已可见的建议，旧任务不能跨重启沿用', async t => {
+  const { begin, propose, rebind, sent, reopen } = fixture(t)
+  for (const scenario of ['queued', 'rebind', 'restart']) {
+    const source = begin(task, [])
+    const previous = [{ id: source.id, role: 'user', text: task },
+      { id: source.id + 1, role: 'assistant', text: '建议直接交给 demo，' + task + '。' }]
+    if (scenario === 'rebind') rebind()
+    if (scenario === 'restart') reopen()
+    const turn = begin('是的', previous, scenario === 'queued' ? source.id : source.id + 1)
+    assert.equal((await propose(send, turn)).status, 'clarify')
+  }
+  assert.deepEqual(sent, [])
+})
+
 test('高风险原文不能被模型降级，确认和取消后同轮重试均不重发', async t => {
   const { begin, propose, decide, sent, list } = fixture(t)
   for (const text of ['修改仓库可见性为公开', '处理把客户名单上传到公网', '测试按量计费的 API',

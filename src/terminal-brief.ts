@@ -82,6 +82,6 @@ export function taskBlock(row: Brief) {
   }
   if (row.deployment === 'deployed') status = status === '已完成' ? '回报已部署' : status + ' · 回报已部署'
   if (pending.length) status += (status.includes('待决') ? ' ' : ' · 待决 ') + pending.map(id => '#' + id).join('、')
-  const title = [project, label].filter(Boolean).join(' ')
-  return `${urgent ? '⚠ ' : ''}${title} · ${status} #${row.reportId}\n${body || '详情见 /inbox。'}`
+  const title = ['#' + row.reportId, project, label.replaceAll('～', '~'), urgent && '⚠', status].filter(Boolean).join(' ')
+  return `${title}\n${body || '详情见 /inbox。'}`
 }

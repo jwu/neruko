@@ -75,20 +75,31 @@ function snapshots() {
   return [[design, before], [design, after]]
 }
 
-for (const columns of [40, 80]) test('EVT-07 ' + columns + ' 列分块、更新、重连和跨区复制', async t => {
+for (const columns of [40, 80]) test('EVT-08 ' + columns + ' 列回报号在首位，单编号和连续编号标题完整', async t => {
+  const single = { ...report(37), key: 'single', shown: true, taskId: 'TUI-17', deployment: 'not_deployed', summary: '分隔线保持原样。' }
+  const deploy = { ...report(38), key: 'deploy', shown: true, taskId: 'DEP-14、DEP-15', deployment: 'deployed', summary: '当前窗口已切换。' }
+  const term = await terminal(t, 24, [], [single, deploy], columns)
+  const start = term.lines.findIndex(line => line.startsWith('#41 '))
+  assert.deepEqual(term.lines.slice(start, start + 5), [
+    '#41 neruko-dev TUI-17 未部署', '分隔线保持原样。', '',
+    '#42 neruko-dev DEP-14~15 回报已部署', '当前窗口已切换。',
+  ])
+})
+
+for (const columns of [40, 80]) test('EVT-07 EVT-08 ' + columns + ' 列分块、更新、重连和跨区复制', async t => {
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'fake' })
   const [initial, latest] = snapshots(t)
   const term = await terminal(t, 24, [], initial, columns)
   const frame = () => term.lines.join('\n')
-  assert.match(frame(), /#34/)
+  assert.match(frame(), /^#34 neruko-dev TUI-13~15 未部署$/m)
   term.input.write('草稿')
   term.notices.push(latest)
   await tick()
   const start = term.lines.findIndex(line => line.includes('#33'))
   const second = term.lines.findIndex(line => line.includes('#35'))
   assert.ok(start >= 0 && second > start, frame())
-  assert.match(term.lines[start], /^neruko-dev HERDR-01～03 · 设计完成 #33$/)
-  assert.match(term.lines[second], /^neruko-dev TUI-13～15 · 已验未部署 #35$/)
+  assert.match(term.lines[start], /^#33 neruko-dev HERDR-01~03 设计完成$/)
+  assert.match(term.lines[second], /^#35 neruko-dev TUI-13~15 已验未部署$/)
   assert.equal(term.lines[second - 1], '')
   assert.match(term.lines.slice(start + 1, second - 1).join(''), /无法直接查看 Lead/)
   const body = term.lines.slice(second + 1).join('')
@@ -114,13 +125,13 @@ for (const columns of [40, 80]) test('EVT-07 ' + columns + ' 列分块、更新�
 test('EVT-07 失败、阻塞和待决保留原因、选项和追溯编号，不合并不连续任务', () => {
   for (const status of ['blocked', 'failed', 'decision']) {
     const summary = '签名无效。发布暂停。请选择重签或撤回。'
-    const block = taskBlock({ ...report(3, status), taskId: 'QA-03、QA-05、DOC-06', summary, pending: [2, 7] })
-    assert.match(block, /^⚠ neruko-dev QA-03、QA-05、DOC-06 · (阻塞|失败|待决).*#2.*#7\n/)
+    const block = taskBlock({ ...report(3, status), taskId: 'QA-03、QA-05、DOC-06', summary, pending: [2, 6, 7] })
+    assert.match(block, /^#7 neruko-dev QA-03、QA-05、DOC-06 ⚠ (阻塞|失败|待决).*#2、#6\n/)
     assert.ok(block.endsWith(summary))
   }
   const id = '00000000-0000-4000-8000-000000000007'
   const raw = taskBlock({ ...report(4), taskId: id, summary: id + '：同步完成。临时检查。客户端仍未连接。' })
-  assert.equal(raw, 'neruko-dev · 已完成 #8\n同步完成。客户端仍未连接。')
+  assert.equal(raw, '#8 neruko-dev 已完成\n同步完成。客户端仍未连接。')
 })
 
 test('EVT-07 保留验收缺口、受限结果和授权要求，不替已验候选添加主语', () => {
@@ -137,10 +148,10 @@ test('EVT-07 保留验收缺口、受限结果和授权要求，不替已验候�
 test('EVT-07 原文回退去掉标题和重复部署状态，保留末尾限制及不连续编号', () => {
   const row = { ...report(1), taskId: 'APP-01、APP-02、APP-03', deployment: 'not_deployed',
     summary: 'APP-01、APP-02、APP-03 导出已实现，尚未部署。回归测试 12/12 通过。旧客户端无法导出。' }
-  assert.equal(taskBlock(row), 'neruko-dev APP-01～03 · 未部署 #5\n导出已实现。旧客户端无法导出。')
-  assert.match(taskBlock({ ...row, taskId: 'APP-04～APP-06' }), /APP-04～06/)
+  assert.equal(taskBlock(row), '#5 neruko-dev APP-01~03 未部署\n导出已实现。旧客户端无法导出。')
+  assert.match(taskBlock({ ...row, taskId: 'APP-04～APP-06' }), /APP-04~06/)
   const fallback = taskBlock({ ...row, summary: '本轮隔离复测 17/17 通过，含 10 项 40/80 列 PTY 和 7 项内存测试，零跳过。开发候选已验证。物理 Cmd+C 仍未确认，采用 Copy 回退。' })
-  assert.match(fallback, /未部署 #5\n开发候选已验证。物理 Cmd\+C 仍未确认，采用 Copy 回退。/)
+  assert.match(fallback, /#5 neruko-dev APP-01~03 未部署\n开发候选已验证。物理 Cmd\+C 仍未确认，采用 Copy 回退。/)
   const long = taskBlock({ ...row, summary: '文'.repeat(300) + '仍需用户授权。' })
   assert.ok(long.length < 160 && long.endsWith('仍需用户授权。'))
 })
@@ -152,7 +163,7 @@ test('EVT-07 同锚点的新阻塞移到末尾，长正文滚出标题时上翻�
   const failure = { ...report(3, 'blocked'), key: 'a', summary: '缺少签名' }
   term.notices.push([b, failure])
   await tick()
-  assert.match(term.lines.join('\n'), /阻塞 #7\n缺少签名/)
+  assert.match(term.lines.join('\n'), /#7 neruko-dev UI-04~05 ⚠ 阻塞\n缺少签名/)
   assert.deepEqual(term.acks.map(a => a.ids), [[3]])
   term.notices.push([{ ...failure, shown: true }, { ...report(4, 'decision'), key: 'b', summary: '请选择设备。'.repeat(60) }])
   await tick()
@@ -240,7 +251,7 @@ test('EVT-04 慢验收与待决只展示一次，明确开发未部署，保留�
   await tick()
   term.notices.push([item])
   await tick()
-  assert.match(term.text(), /UI-04～05 · 未部署 #5/)
+  assert.match(term.text(), /#5 neruko-dev UI-04~05 未部署/)
   assert.equal(term.text().split('候选通过').length, 2)
   term.input.write('原')
   await tick()
@@ -298,7 +309,7 @@ test('矮窗口只确认已出现的简报，上翻补回执', async t => {
   assert.ok(!term.acks[0].ids.includes(1))
   term.input.write('\x1b[1;5H')
   await tick()
-  assert.match(term.lines.join('\n'), /#5\n候选1/)
+  assert.match(term.lines.join('\n'), /#5 neruko-dev UI-04~05 已完成\n候选1/)
   assert.ok(term.acks.at(-1).ids.includes(1))
 })
 
@@ -338,7 +349,7 @@ test('全屏上翻和弹窗期间保留阅读位置、角色和草稿，显示�
   assert.deepEqual(term.acks, [])
   term.input.write('\x1b[1;5F')
   await tick()
-  assert.match(term.lines.join('\n'), /#5\n候选1/)
+  assert.match(term.lines.join('\n'), /#5 neruko-dev UI-04~05 已完成\n候选1/)
   assert.match(term.acks[0].text, /候选1/)
   assert.deepEqual(term.lines.slice(-7, -4), portrait)
   term.actions.push([{ id: 'a', kind: 'send', project: 'demo', address: 'test', text: '模拟', status: 'pending' }])
@@ -349,7 +360,7 @@ test('全屏上翻和弹窗期间保留阅读位置、角色和草稿，显示�
   assert.equal(term.acks.length, 1)
   term.input.write('\x03')
   await tick()
-  assert.match(term.lines.join('\n'), /#6\n候选2/)
+  assert.match(term.lines.join('\n'), /#6 neruko-dev UI-04~05 已完成\n候选2/)
   assert.equal(term.lines.at(-3), '> 前后')
   assert.match(term.text(), /\x1b\[22;5H$/)
   assert.deepEqual(term.acks.map(a => a.ids), [[1], [2]])

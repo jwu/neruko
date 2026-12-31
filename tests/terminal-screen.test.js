@@ -87,23 +87,48 @@ function copies(term) {
   return [...term.text().matchAll(/\x1b\]52;c;([^\x07]+)\x07/g)].map(m => Buffer.from(m[1], 'base64').toString())
 }
 
-test('TUI-03/04 从右侧气泡跨行拖选，点击 Copy 仅复制正文', async t => {
+test('TUI-03/04 TUI-16 从右侧气泡跨行拖选，原按钮位置单击不重复复制', async t => {
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
   const term = await terminal(t, [{ id: 1, role: 'user', text: '甲乙丙\n第二行' }], {}, { paint: painter(themes['one-dark'], 24) })
   term.input.write('前后\x1b[D')
   const rows = await term.screen()
   const y = rows.findIndex(row => row.includes('甲乙')) + 1
   drag(term, 76, y, 75, y + 1)
-  assert.match((await term.screen()).at(-2), /Copy/)
+  assert.equal((await term.screen()).at(-2), '─'.repeat(term.output.columns))
   assert.match(term.rawRow(y), /\x1b\[7m乙丙\x1b\[27m/)
   assert.match(term.rawRow(y + 1), /\x1b\[7m第二\x1b\[27m/)
   assert.deepEqual(copies(term), ['乙丙\n第二'])
   term.input.write('\x1b[<0;4;23M\x1b[<0;4;23m')
   await term.screen()
-  assert.deepEqual(copies(term), ['乙丙\n第二', '乙丙\n第二'])
+  assert.deepEqual(copies(term), ['乙丙\n第二'])
   assert.deepEqual(term.cursor(), [22, 5])
   term.input.write('中')
   assert.equal((await term.screen()).at(-3), '> 前中后')
+  assert.deepEqual(term.calls, [])
+})
+
+test('TUI-16 旧热区每一列单击都不复制，提示无占位且草稿和光标不动', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t)
+  term.input.write('草稿\x1b[D')
+  const initial = await term.screen()
+  const cursor = term.cursor()
+  const expected = []
+  for (let x = 1; x <= 8; x++) {
+    drag(term, 3, 22, 6, 22)
+    expected.push('草稿')
+    if (x === 1) {
+      term.input.write('\x03')
+      expected.push('草稿')
+    }
+    const selected = await term.screen()
+    assert.equal(selected.at(-2), 'Ctrl+C' + '─'.repeat(term.output.columns - 6))
+    drag(term, x, 23, x, 23)
+    const cleared = await term.screen()
+    assert.deepEqual(cleared.slice(-3), initial.slice(-3))
+    assert.deepEqual(term.cursor(), cursor)
+    assert.deepEqual(copies(term), expected)
+  }
   assert.deepEqual(term.calls, [])
 })
 
@@ -183,7 +208,7 @@ for (const columns of [40, 80]) {
   })
 }
 
-test('TUI-11 按下 Copy 后流式替换，即使直到松开才收到移动也不复制新内容', async t => {
+test('TUI-11 TUI-16 在分隔线上按下后流式替换，即使直到松开才收到移动也不复制新内容', async t => {
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
   const term = await terminal(t, [], {}, {}, undefined, { running: true, partial: 'OLD' })
   term.input.write('DRAFT')

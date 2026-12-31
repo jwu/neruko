@@ -321,8 +321,8 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const scroll = transcriptScroll()
   const selection = textSelection()
   const shortcuts = copyShortcuts()
-  let copyPress, copyVisible = false
-  let historyContent = [], copyRow, copyTimer, copyStatus = '', copying = false, stopColors
+  let hintRow, hintVisible = false
+  let historyContent = [], copyTimer, copyStatus = '', copying = false, stopColors
   // Capture each release before another drag can replace the selection.
   const copies = []
   let latestCopy
@@ -372,7 +372,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let briefs, deliveryError, sending = false, restoringDraft = false
   function copyKey(sequence) {
     if (!selection.text || selection.layer !== decision?.layer || !shortcuts.accept(sequence)) return false
-    copyPress = undefined
     void copy()
     // A keyboard copy during a drag completes this gesture. Its trailing
     // mouse release must not enqueue a second write.
@@ -386,7 +385,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const sequence = key.sequence
     if (!sequence) return
     if (decision?.busy) return
-    copyPress = undefined
     selection.clear()
     if (restoringDraft && ['\r', '\n', '\x1b[13u'].includes(sequence)) {
       Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
@@ -713,21 +711,18 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     input.content.forEach((row, i) => { content[lines.length - input.content.length + i] = row })
     const layer = decision?.layer
     if (layer !== selection.layer) {
-      copyPress = undefined
       selection.clear()
       dismissCopy()
     }
     const selectable = decision?.active ? popup : content
-    copyRow = undefined
+    hintRow = undefined
     if (height >= 3 && !borrowRule) {
-      let label = ''
-      if ((selection.dragging ? copyVisible : selection.text) && columns >= 4) {
-        copyRow = lines.length + 1
-        const hint = shortcuts.hint
-        const showHint = hint && columns >= 10 + width(hint)
-        label = showHint ? `[ Copy ] ${hint} ` : columns >= 8 ? '[ Copy ]' : 'Copy'
-        selectable[lines.length] = [{ left: columns >= 8 ? 2 : 0, text: 'Copy' }]
-        if (showHint) selectable[lines.length].push({ left: 9, text: hint })
+      const hint = shortcuts.hint
+      const visible = selection.dragging ? hintVisible : !!selection.text
+      const label = visible && width(hint) <= columns ? hint : ''
+      if (label) {
+        hintRow = lines.length
+        selectable[hintRow] = [{ left: 0, text: label }]
       }
       lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
     }
@@ -756,10 +751,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       lines[0] = prefix + label + '\x1b[27m'
     }
     selection.paint(lines, selectable, layer, firstRow)
-    if (!selection.active && copyRow) {
-      lines[copyRow - 1] = paint('info', '─'.repeat(columns))
-      selectable[copyRow - 1] = undefined
-      copyRow = undefined
+    if (!selection.active && hintRow !== undefined) {
+      lines[hintRow] = paint('info', '─'.repeat(columns))
+      selectable[hintRow] = undefined
+      hintRow = undefined
     }
     const cursor = input.cursor + 1
     if (!selection.text && !popup[cursorRow - 1] && width(input.glyph ?? ' ') <= columns) {
@@ -800,8 +795,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   }
   function resize() {
     selection.clear()
-    copyPress = undefined
-    copyRow = undefined
+    hintRow = undefined
     decision?.resize()
     previous = []
     cache.clear()
@@ -842,7 +836,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const pointer = ['press', 'drag', 'release'].includes(event.type)
     if (pointer && (!Number.isSafeInteger(event.x) || !Number.isSafeInteger(event.y) ||
         event.x < 1 || event.x > columns || event.y < 1 || event.y > (output.rows || 24))) {
-      copyPress = undefined
       selection.clear()
       scroll.move({ type: 'release' }, history.length, 0, columns)
       return refresh()
@@ -851,7 +844,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (decision?.busy && !pointer) {
       if (event.type === 'wheel') {
         selection.clear()
-        copyPress = undefined
         decision.turn(Math.sign(event.lines))
         refresh()
       }
@@ -860,22 +852,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const { room } = viewport(columns, output.rows || 24)
     if (pointer) {
       if (event.type === 'press') {
-        copyPress = undefined
-        copyVisible = Boolean(copyRow)
-        if (selection.text && event.y === copyRow && event.x <= (columns >= 8 ? 8 : 4)) {
-          copyPress = { ...event, frame: selection.frame }
-          return
-        }
+        // Keep a visible hint selectable during a drag without adding a new
+        // text fragment under a gesture that began on the plain divider.
+        hintVisible = hintRow !== undefined
         selection.clear()
         refresh()
-      } else if (copyPress) {
-        const press = copyPress
-        copyPress = undefined
-        if (event.type === 'release' && event.x === press.x && event.y === press.y && event.y === copyRow) {
-          void copy()
-          return
-        }
-        selection.pointer('press', press.x - 1, press.y - 1, press.frame)
       }
       if (!(event.type === 'press' && !decision?.active && scrollbar && event.x === columns && event.y <= room) &&
           selection.pointer(event.type, event.x - 1, event.y - 1)) {
@@ -883,7 +864,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         return refresh()
       }
     } else if (selection.active) {
-      copyPress = undefined
       selection.clear()
       refresh()
     }

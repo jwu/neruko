@@ -139,12 +139,11 @@ export function textSelection() {
     get dragging() { return dragging },
     get text() { return text },
     get layer() { return layer },
-    get frame() { return rows },
-    pointer(type: string, x: number, y: number, initial = rows) {
+    pointer(type: string, x: number, y: number) {
       if (type === 'press') {
         clear()
-        if (!initial[y]?.length) return false
-        snapshot = initial
+        if (!rows[y]?.length) return false
+        snapshot = rows
         anchor = { x, y }
         dragging = true
       } else if (dragging && (type === 'drag' || type === 'release')) {
@@ -163,7 +162,7 @@ export function textSelection() {
         visible = spans
       }
       else if (focus) {
-        // Feedback (Copy and the flash) can appear over the completed
+        // The feedback flash can appear over the completed
         // selection. Preserve the captured text for explicit repeat copies.
         const stable: Span[] = []
         for (const span of spans) {

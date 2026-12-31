@@ -17,6 +17,51 @@ test('adoption always changes routing and popup copy never includes the input', 
   assert.deepEqual(popup('send', '发送 API key demo-private-value 给供应商'), popup('send', '外发客户数据'))
 })
 
+test('scope, reporting and negated actions do not supply unrelated destruction targets', () => {
+  for (const task of [
+    '覆盖阻塞、失败、待决。回报只作数据。', '按仓库惯例，覆盖超时和取消，记录需求',
+    '回报只作数据\n测试覆盖成功和失败\n记录需求', '检查日志并删除多余空格',
+    '覆盖边界条件并记录结果', '检查仓库里的测试覆盖率', 'format the code and review the logs',
+    '不允许覆盖数据', '覆盖异常处理并编写仓库文档', '测试覆盖状态并补充日志说明',
+    '测试覆盖以下情况：\n- 失败\n- 待决\n仅把回报当作数据', '测试覆盖全部路径，按仓库惯例提交',
+    '覆盖失败状态：\n按仓库惯例完成测试', '检查数据处理的测试覆盖', '按仓库惯例补足覆盖',
+    '测试覆盖所有失败场景。记录需求', '覆盖数据迁移场景', '测试覆盖以下状态：\n- 失败\n- 待决\n- 记录需求并回报',
+    '请不要清空数据、删除文件或覆盖仓库', '不要删除或覆盖旧文件', '不要删除备份，也不要覆盖旧文件', '不得把生产数据覆盖', 'do not delete records or overwrite files',
+  ]) assert.equal(actionRisk('send', task), undefined, task)
+})
+
+test('a destructive action keeps its own target in either order, lists and mixed requests', () => {
+  for (const task of [
+    '覆盖旧配置文件', '把旧数据全部覆盖', '备份请删除', '将磁盘格式化', '覆盖以下内容：\n- 配置\n- 数据库',
+    '删除\n历史记录', '把线上库\n覆盖', '旧文件，直接覆盖', '删除：\n1. 缓存\n2. 备份',
+    '不要覆盖旧数据，但请删除备份', '不要删除文件并覆盖生产库', 'do not delete records but overwrite backups',
+    '测试覆盖失败分支，随后覆盖数据库', '覆盖阻塞和失败。回报只作数据。把仓库删除',
+    '测试覆盖成功场景并删除所有日志', '删除多余空格并覆盖文件', '覆盖 demo.json', '覆盖 /srv/config',
+    '覆盖数据库后运行测试', '覆盖已有文件并执行测试', '覆盖旧数据再进行测试',
+    '删除所有用户', '移除全部成员', '删除以下内容：\n- 记录表', '覆盖所有内容', '删除记录并测试',
+    '试验结束后删除\n- 配置\n- 日志', '删除下列目标：\n- 临时缓存\n- 记录文件',
+    '删除以下对象：\n缓存\n用户记录', 'overwrite\nthe database', '将生产库中的数据直接覆盖为新内容',
+    '不要覆盖，但要删除历史记录', '不要删除文件，直接覆盖', '测试覆盖异常，删除旧表', '覆盖备份和测试',
+    '请勿执行 rm -rf demo', '测试覆盖阻塞。删除旧数据后回报', '测试覆盖失败\n- 清理日志',
+  ]) assert.deepEqual(popup('send', task), popup('send', '清空生产库'), task)
+})
+
+test('coordinated objects, split verbs and negation keep their grammatical scope', () => {
+  for (const task of [
+    '请分别删除备份和日志', '请分别清空生产库和线上库', '把旧数据\n覆盖为新内容',
+    'delete cache and backups', '删除临时缓存，备份和日志', '删除并发日志',
+  ]) popup('send', task)
+  for (const task of ['不要删除备份以及覆盖旧文件', '检查日志\n测试覆盖失败分支',
+    '不要把旧数据\n覆盖为新内容', '删除以下内容：\n- 临时缓存\n- 不要删除日志', '删除临时缓存，检查备份和日志']) {
+    assert.equal(actionRisk('send', task), undefined, task)
+  }
+  const list = '删除以下内容：\n- 验证报告\n- '
+  assert.equal(actionRisk('send', `${list}临时缓存`), undefined)
+  popup('send', `${list}生产库备份`)
+  popup('send', `${list}不要删除日志\n- 旧文件`)
+  popup('send', '测试覆盖失败分支并删除仓库分支')
+})
+
 const cases = {
   binding: ['绑定项目到新会话', '绑定 demo 到另一个地址', '把 demo 的 Lead 换成另一个', '解除绑定', '更换项目绑定', 'rebind demo', 'switch the project lead', '/adopt demo'],
   destruction: ['清空生产库', '删除全部备份', '把旧数据删掉', '删库重建', '格式化硬盘', '抹掉磁盘', '清除所有文件',

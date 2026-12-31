@@ -18,7 +18,9 @@ export function taskEvents(db: DatabaseSync) {
     state TEXT NOT NULL, UNIQUE(project,task,source,event));
     CREATE INDEX IF NOT EXISTS event_queue ON task_events(state,report);
     CREATE INDEX IF NOT EXISTS event_order ON task_events(task,report);
-    CREATE TABLE IF NOT EXISTS direct_reports(report INTEGER PRIMARY KEY, receipt TEXT NOT NULL)`)
+    CREATE TABLE IF NOT EXISTS direct_reports(report INTEGER PRIMARY KEY, receipt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS followup_receipts(
+      receipt TEXT PRIMARY KEY, action TEXT UNIQUE NOT NULL, report INTEGER UNIQUE)`)
   const hasDispatch = () => db.prepare("SELECT 1 FROM sqlite_master WHERE name='dispatch_log'").get()
   function origin(project: string, task: string) {
     if (hasDispatch() && db.prepare('SELECT 1 FROM dispatch_log WHERE task=? AND stopped IS NOT NULL').get(task)) return
@@ -36,14 +38,31 @@ export function taskEvents(db: DatabaseSync) {
   function parent(action?: string) {
     if (action && hasDispatch()) return db.prepare('SELECT task FROM dispatch_log WHERE action=?').get(action)?.task as string | undefined
   }
-  function record(report: number, project: string, source: Source, event: TaskEvent, review = true) {
+  function trackFollowUp(task: string, action: string, receipt: string) {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='automatic_followups'").get()) return
+    db.prepare(`INSERT INTO followup_receipts(receipt,action) SELECT ?,action FROM automatic_followups
+      WHERE task=? AND action=? AND NOT EXISTS (SELECT 1 FROM tracked_sends WHERE direct=?)`)
+      .run(receipt, task, action, receipt)
+  }
+  function record(report: number, project: string, source: Source, event: TaskEvent, review = true, receipt?: string) {
     const { taskId, eventId, kind, sequence } = event
     if (!origin(project, taskId)) return false
-    const prior = db.prepare(`SELECT max(sequence) AS seq, max(kind='finish' AND state<>'obsolete') AS finished FROM task_events WHERE task=?`).get(taskId)
-    if ((prior?.seq != null && (!sequence || sequence <= Number(prior.seq))) || (prior?.finished && kind !== 'finish')) return false
+    // Only a verified response to a successful follow-up has its own sequence.
+    const follow = receipt && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt)
+    if (follow) {
+      if (!db.prepare(`SELECT 1 FROM automatic_followups f JOIN action_requests a ON a.id=f.action
+        JOIN followup_receipts r ON r.action=f.action WHERE f.task=? AND f.action=? AND a.status='done' AND r.report IS NULL`)
+        .get(taskId, follow.action)) return false
+    } else {
+      const prior = db.prepare(`SELECT max(e.sequence) FILTER (WHERE r.report IS NULL) AS seq,
+        max(e.kind='finish' AND e.state<>'obsolete') AS finished FROM task_events e
+        LEFT JOIN followup_receipts r ON r.report=e.report WHERE e.task=?`).get(taskId)
+      if ((prior?.seq != null && (!sequence || sequence <= Number(prior.seq))) || (prior?.finished && kind !== 'finish')) return false
+    }
     const saved = db.prepare(`INSERT OR IGNORE INTO task_events VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(report, taskId, project, source, eventId, kind, sequence ?? null, JSON.stringify(event), review ? 'queued' : 'fallback')
     if (!saved.changes) return false
+    if (follow) db.prepare('UPDATE followup_receipts SET report=? WHERE action=?').run(report, follow.action)
     if (kind === 'finish') {
       db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(taskId)
       db.prepare(`UPDATE task_events SET state='obsolete' WHERE task=? AND report<>? AND kind<>'finish'`).run(taskId, report)
@@ -51,16 +70,25 @@ export function taskEvents(db: DatabaseSync) {
     return true
   }
   // The direct receipt is supplied by the authenticated connection, never by message text.
-  function structured(project: string, envelope: string, body: string, receipt?: string) {
+  function structured(project: string, envelope: string, body: string, receipt?: string, terminal?: string) {
     const event = parseTaskEvent(body)
     if (!event || (receipt && receipt !== event.taskId) || (!receipt && (envelope === 'ask') !== (event.kind === 'ask'))) throw invalid()
     const source = receipt ? 'direct' : 'report'
     const ids = db.prepare(`SELECT DISTINCT task FROM tracked_sends WHERE project=? AND (task=? OR direct=?
       OR EXISTS (SELECT 1 FROM json_each(labels) WHERE value=?))`).all(project, event.taskId, event.taskId, event.taskId)
     if (ids.length !== 1) throw invalid()
+    const originalId = event.taskId
     event.taskId = String(ids[0].task)
     const task = origin(project, event.taskId)
     if (!task) throw invalid()
+    // A reserved response cannot fall back to an ordinary report or consume
+    // the event id before hc has returned a successful transport receipt.
+    const reserved = !receipt && db.prepare("SELECT 1 FROM sqlite_master WHERE name='automatic_followups'").get() &&
+      db.prepare(`SELECT f.task, o.address, a.status, r.receipt FROM automatic_followups f
+        JOIN task_origins o ON o.task=f.task JOIN action_requests a ON a.id=f.action
+        LEFT JOIN followup_receipts r ON r.action=f.action WHERE f.action=?`).get(event.eventId)
+    if (reserved && (reserved.task !== originalId || reserved.address !== terminal ||
+        reserved.status !== 'done' || reserved.receipt !== 'herdr/' + event.eventId)) throw invalid()
     const previous = db.prepare('SELECT report,payload FROM task_events WHERE project=? AND task=? AND source=? AND event=?')
       .get(project, task.task, source, event.eventId)
     if (previous) {
@@ -69,7 +97,8 @@ export function taskEvents(db: DatabaseSync) {
     }
     const kind = event.kind === 'ask' ? 'ask' : 'info'
     const report = Number(db.prepare('INSERT INTO reports(lead,kind,body) VALUES(?,?,?)').run(project, kind, body).lastInsertRowid)
-    if (!record(report, project, source, event)) throw invalid()
+    const response = reserved ? 'herdr/' + event.eventId : receipt
+    if (!record(report, project, source, event, true, response)) throw invalid()
     const display = JSON.parse(task.labels).join('、') || task.task
     db.prepare('INSERT INTO notifications(reportId,project,taskId,status,summary,identity) VALUES(?,?,?,?,?,?)')
       .run(report, project, display, status[event.kind], [event.result, ...event.options].join(' ').slice(0, 500), `event:${report}`)
@@ -106,7 +135,7 @@ export function taskEvents(db: DatabaseSync) {
       db.exec('COMMIT')
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
-  return { track, parent, binding, record, structured, active, claim, complete,
+  return { track, trackFollowUp, parent, binding, record, structured, active, claim, complete,
     ignore(report: number, task: string, project: string, kind: string) {
       db.prepare("INSERT OR IGNORE INTO task_events VALUES (?,?,?,'report',?,?,NULL,?,'obsolete')")
         .run(report, task, project, 'ignored/' + report, kind, '{}')

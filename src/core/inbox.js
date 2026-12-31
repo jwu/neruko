@@ -10,26 +10,31 @@ export function inbox(dir, runHerdr) {
   db.exec(`CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY, lead TEXT NOT NULL, kind TEXT NOT NULL,
     body TEXT NOT NULL, reply TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
-  )`)
+  );
+  CREATE TABLE IF NOT EXISTS event_senders(report INTEGER PRIMARY KEY, receipt TEXT, terminal TEXT)`)
   const registry = projects(db, runHerdr)
   const events = taskEvents(db)
   const notifications = taskNotifications(db, events)
-  function report(lead, kind, body, receipt) {
+  function report(lead, kind, body, receipt, terminal) {
     if (!lead || !['info', 'ask'].includes(kind) || !body.trim())
       throw Error('用法 report <Lead> info|ask <内容>')
     db.exec('SAVEPOINT insert_report')
     try {
+      const before = notifications.watermark()
       let id
       if (body.trimStart().startsWith('{') && /"(taskId|eventId|kind)"\s*:/.test(body)) {
         // Preserve insertion order when legacy and structured writers interleave.
         notifications.ingest()
-        id = events.structured(lead, kind, body, receipt)
+        id = events.structured(lead, kind, body, receipt, terminal)
       } else {
         id = db.prepare('INSERT INTO reports (lead, kind, body) VALUES (?, ?, ?)')
           .run(lead, kind, receipt ? `[直连 ${receipt}] ${body}` : body).lastInsertRowid
         if (receipt) db.prepare('INSERT INTO direct_reports VALUES (?,?)').run(id, receipt)
         if (kind === 'ask') notifications.ingest()
       }
+      // A replay cannot upgrade an unverified report by resubmitting its id.
+      if (id > before && (receipt || terminal))
+        db.prepare('INSERT INTO event_senders VALUES (?,?,?)').run(id, receipt ?? null, terminal ?? null)
       db.exec('RELEASE insert_report')
       return id
     } catch (error) {

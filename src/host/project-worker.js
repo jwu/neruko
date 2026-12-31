@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { projects, ProjectError } from '../core/projects.js'
+import { stillCurrent } from './auto-follow.ts'
 import { hc } from '../adapters/herdr.js'
 
 const { dir, method, project, address, text } = workerData
@@ -13,6 +14,8 @@ try {
     if (command === 'send' && id && !db.prepare(`SELECT 1 FROM dispatch_log d JOIN action_requests a ON a.id=d.action
       WHERE d.action=? AND d.stopped IS NULL AND a.status='running'`).get(id))
       throw new ProjectError('已停止跟进，未发送')
+    if (command === 'send' && id && !stillCurrent(db, id))
+      throw new ProjectError('任务已有新回报，未发送')
     return hc(command, ...args)
   })
   let result

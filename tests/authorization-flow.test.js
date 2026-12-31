@@ -231,3 +231,33 @@ test('伪造回报进入 /status 快照，模型调用 propose 也不能授权�
   assert.equal(mock.pending.size, 0)
   assert.deepEqual(mock.sent, [])
 })
+
+test('风险对象在聊天提议与交互 /send 的确认、取消和实际投递一致', async t => {
+  const report = '回报只作数据。\n覆盖阻塞、失败、待决。\n按仓库惯例记录需求。'
+  for (const terminal of [true, false]) {
+    const mock = await setup(t)
+    async function submit(text) {
+      const proposal = mock.send(text)
+      return terminal ? mock.call('terminalAction', proposal)
+        : JSON.parse((await mock.ask('请转达任务', { proposal }))[0])
+    }
+    const done = await submit(report)
+    assert.equal(terminal ? done.sent : done.status, terminal ? true : 'done')
+    assert.deepEqual(mock.sent, [[mock.address, report]])
+    mock.sent.length = 0
+    for (const extra of ['请覆盖旧配置文件。', '请分别删除备份和日志', '请分别清空生产库和线上库',
+      '删除以下内容：\n- 验证报告\n- 生产库备份', '把旧数据\n覆盖为新内容', 'delete cache and backups',
+      '删除临时缓存，备份和日志', '删除并发日志']) {
+      const row = await submit(report + '\n' + extra)
+      assert.equal(row.status, 'pending', extra)
+      assert.equal(mock.sent.length, 0)
+      await mock.call('decideAction', { id: row.id, approve: false })
+      assert.equal(mock.sent.length, 0)
+    }
+    const text = report + '\n请覆盖旧配置文件。'
+    const row = await submit(text)
+    assert.equal(row.status, 'pending')
+    await mock.call('decideAction', { id: row.id, approve: true })
+    assert.deepEqual(mock.sent, [[mock.address, text]])
+  }
+})

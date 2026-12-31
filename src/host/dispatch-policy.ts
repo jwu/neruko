@@ -13,6 +13,12 @@ export type Plan = {
 
 function invalid(message: string): never { throw Object.assign(Error(message), { code: 'invalid_input' }) }
 
+export function followUpText(taskId: string, purpose: FollowUp, context?: string) {
+  const body = purpose === 'context' ? `补充已知信息：${context}` : purpose === 'progress'
+    ? '请回报当前进度和阻塞项。' : '请核对原验收条件，回报测试证据和余项。'
+  return `[任务 ${taskId}] ${body}`
+}
+
 // Routing and receipt checks only. No user utterance or conversation history enters this layer.
 export function dispatchPolicy(db: DatabaseSync) {
   const turns = new Map<string, Binding[]>()
@@ -54,7 +60,7 @@ export function dispatchPolicy(db: DatabaseSync) {
   function abort() {
     turns.clear()
     return db.prepare(`UPDATE dispatch_log SET stopped=CURRENT_TIMESTAMP WHERE stopped IS NULL AND
-      action IN (SELECT id FROM action_requests WHERE status='running')`).run().changes > 0
+      task IN (SELECT d.task FROM dispatch_log d JOIN action_requests a ON a.id=d.action WHERE a.status='running')`).run().changes > 0
   }
 
   function plan(input: ActionInput, turn: Submission): Plan | undefined {
@@ -69,9 +75,7 @@ export function dispatchPolicy(db: DatabaseSync) {
     const initial = JSON.parse(String(row.snapshot)) as Snapshot
     if (initial.project !== project) invalid('跟进不能更换项目')
     if (followUp === 'context' ? !text?.trim() : text !== undefined) invalid('请核对跟进正文')
-    const body = followUp === 'context' ? `补充已知信息：${text}` : followUp === 'progress'
-      ? '请回报当前进度和阻塞项。' : '请核对原验收条件，回报测试证据和余项。'
-    return { bindings, turn, initial, purpose: followUp, taskId, text: `[任务 ${taskId}] ${body}` }
+    return { bindings, turn, initial, purpose: followUp, taskId, text: followUpText(taskId, followUp, text) }
   }
 
   function verify(plan: Plan, snapshot: Snapshot) {

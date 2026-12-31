@@ -86,7 +86,7 @@ export type Operations = {
   pending: [Empty, (Report & { kind: 'ask', reply: null })[]]
   recent: [Empty, Report[]]
   reply: [{ id: number, body: string }, { id: number }]
-  report: [{ lead: string, kind: Report['kind'], body: string }, number]
+  report: [{ lead: string, kind: Report['kind'], body: string, terminal?: string }, number]
   replies: [{ lead: string }, (Report & { reply: string })[]]
 }
 export type Views = {

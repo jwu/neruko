@@ -198,6 +198,8 @@
 
 委托成功后，常驻 Host 会自动跟踪任务。Lead 通过直连或本机收件箱回报时，能唯一关联任务编号的完成、阻塞、失败和待决结果会交给 Neruko 单独验收。原委托和回报证据会发给配置的模型。终端显示一次摘要，你可以继续编辑草稿。模型不可用时显示原回报摘要。验收依据是 Lead 提供的证据，运行版本要另行核实。详见[任务事件](specs/task-events.md)。
 
+聊天中直接派发成功的任务，Neruko 验收后最多会主动联系原 Lead 一次，索取测试证据、询问进度，或提醒原项目名、任务号和派发时间。跟进结果也会验收。Herdr 收到跟进后，用同一终端提交结构化回报，按消息中的提示填写 `taskId` 和 `eventId`。需要你决定或扩大范围时，Neruko 会提示你。用 `/pending` 查看 Lead 提出的问题。通过 `/send`、独立命令或弹窗确认发送的单次请求只展示验收结果，不会自动追问。若提示跟进未确认送达，请先向原 Lead 核实。重启不会自动补发。
+
 隔几轮再说「问问多行输入的进度」「看看测试证据」或「输入方式可以参考 Pi」也可以。Neruko 会查投递回执，按原任务号询问进度、索取证据或整理补充信息发给原 Lead，避免重复派发。结果未知时先向对方核实。
 
 说「先别跟进多行输入了」，Neruko 会停下，可以按任务号撤销这项任务的后续跟进。其他任务不受影响。已发出的消息无法撤回，Lead 可能仍在工作。要中止所有终端的当前回答并清空排队输入，用 `/abort`。
@@ -244,7 +246,8 @@ NERUKO_HOME=/path/to/neruko/.data NERUKO_AGENT_PROJECT=blog \
 
 - `node neruko.js watch blog` 只读监听已绑定会话，转换 `hc.working`、`hc.idle`、`hc.done`、`hc.blocked`、`hc.error`、`hc.turn` 和 `hc.finished`。只接收状态，不读取回复正文。每个项目单独运行，断线或重绑后需重新启动，离线期间的事件不回放。
 - `node neruko.js emit blog ci.failed build-17 '测试失败'` 供本机脚本调用。Webhook 使用相同的事件格式和订阅规则。
-- 原有 `node neruko.js report blog ask '需要决定'` 是可信本地进程直接投递的消息，绕过订阅。`node neruko.js replies blog` 读取已答复记录，按编号去重。
+- `node neruko.js report blog ask '需要决定'` 是可信本地进程直接投递的消息，绕过订阅。`node neruko.js replies blog` 读取已答复记录，按编号去重。
+- 要让 Host 核对 Herdr 任务回报的来源，请在收到委托的本机 Lead 终端运行 `report`，保留 Herdr 设置的 `HC_TERMINAL_ID`。在正文中写入终端地址不能代替这一检查。
 
 下面的例子在本机启动 HTTP 入口。先登记 `blog` 并订阅 `ci.failed`，再在同一个 shell 执行。
 

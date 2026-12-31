@@ -31,6 +31,7 @@ export function taskNotifications(db, events) {
     const ids = original?.labels ?? JSON.stringify(labels(text))
     db.exec('BEGIN IMMEDIATE')
     try {
+      if (original) events.trackFollowUp(task, actionId, receipt.id ?? `herdr/${actionId}`)
       db.prepare('INSERT INTO tracked_sends(project,task,direct,labels,cursor) VALUES (?,?,?,?,?)')
         .run(project, task, receipt.id ?? null, ids, cursor)
       events.track(task, project, text, receipt.address, ids, bindingVersion)
@@ -77,7 +78,9 @@ export function taskNotifications(db, events) {
       (ids.length ? ids : [...known]).join('、') || matched[0].task
     // A replay without an identifier must not be attributed to the next open task.
     const identified = direct || ids.length || explicit
-    const identity = JSON.stringify([row.lead, identified ? matched.map(s => s.task) : null, ids, result.status, result.summary])
+    const follow = direct && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt.receipt)
+    const identity = follow ? 'follow/' + follow.action :
+      JSON.stringify([row.lead, identified ? matched.map(s => s.task) : null, ids, result.status, result.summary])
     const saved = db.prepare(`INSERT OR IGNORE INTO notifications(reportId,project,taskId,status,summary,identity)
       VALUES (?,?,?,?,?,?)`).run(row.id, row.lead, taskId, result.status, result.summary, identity)
     const task = matched[0].task
@@ -93,7 +96,7 @@ export function taskNotifications(db, events) {
     const recorded = events.record(row.id, row.lead, direct ? 'direct' : 'report', {
       taskId: task, eventId: 'report/' + row.id, kind,
       result: body.slice(0, 16384), ...legacyOutcome(body),
-    }, Boolean(identified))
+    }, Boolean(identified), receipt?.receipt)
     if (!recorded) events.ignore(row.id, task, row.lead, kind)
   }
   function ingest() {

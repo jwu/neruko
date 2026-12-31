@@ -5,10 +5,13 @@
 | [模板归属](templates.md) | 通用层、项目类型和本仓经验 |
 | [书写规范](authoring.md) | 内容归属、判据、操作步骤和长期维护 |
 | [文风](writing/style.md) | [技术写作](writing/technical-writing.md)、[标点](writing/punctuation.md)、[润色](writing/unslop.md)和[来源](writing/sources.md) |
+| [Host 职责审计](host-audit.md) | 五条调用链、运行版与候选差异、误报和验收样本 |
+| [ADR-001](adr-001.md) | Neruko 决策、Host 校验和 Lead 执行边界 |
 | [代码布局](layout.md) | 运行源码、路径与[多端分层](layout.md#多端分层) |
 | [GitHub 研发跟踪](github.md) | Issue、Project、Milestone 和本地任务的分工 |
 | [Lead](lead.md) | 角色、交接、候选与独立复核 |
 | [权限](authorization.md) | 本机信任范围、单次操作确认与数据边界 |
+| [发信风险判断](action-risk.md) | 正文匹配、弹窗原因、误报与漏报 |
 | [终端对话](terminal.md) | 布局、输入焦点、共享中止与两种窗口的状态样例 |
 | [对话](conversation.md) | 共享会话、重启、查询与操作提议 |
 | [项目](projects.md) | 项目登记、单一投递目标与错投防护 |

@@ -1,17 +1,22 @@
 import type { taskEvents, Review } from '../core/task-events.ts'
 
 type Store = ReturnType<typeof taskEvents>
-type Reviewer = (input: Review, signal: AbortSignal) => Promise<string>
+type Outcome = Awaited<ReturnType<typeof import('../task-review.ts').reviewOutcome>>
+type Reviewer = (input: Review, signal: AbortSignal) => Promise<string | Outcome>
+type Follow = {
+  recovered(report: number): string | undefined
+  apply(report: number, outcome: Outcome, signal: AbortSignal): Promise<string>
+}
 
 // The socket writer owns this queue. No conversation, action handles or dispatch
 // credentials are passed to the reviewer. A crash may repeat a model call only.
-export function reviewQueue(store: Store, publish: () => void, review?: Reviewer) {
+export function reviewQueue(store: Store, publish: () => void, review?: Reviewer, follow?: Follow) {
   const running = new Map<number, { controller: AbortController, task: string }>()
   const completed = new Map<number, string | undefined>()
   let closed = false
   store.recover()
   async function run(report: number, input: Review, controller: AbortController) {
-    let summary
+    let summary: string | undefined
     try {
       const deadline = AbortSignal.timeout(45000)
       const signal = AbortSignal.any([controller.signal, deadline])
@@ -21,8 +26,12 @@ export function reviewQueue(store: Store, publish: () => void, review?: Reviewer
       const expire = () => timeout.reject(deadline.reason)
       deadline.addEventListener('abort', expire, { once: true })
       try {
-        summary = await Promise.race([review!(input, signal), timeout.promise])
+        const outcome = await Promise.race([review!(input, signal), timeout.promise])
         signal.throwIfAborted()
+        // Once a delivery has been reserved, wait for its transport receipt.
+        // The model deadline cannot decide the outcome of a side effect.
+        summary = typeof outcome === 'string' ? outcome : follow
+          ? await follow.apply(report, outcome, controller.signal) : outcome.summary
       } finally { deadline.removeEventListener('abort', expire) }
     } catch {
       summary = undefined
@@ -44,9 +53,10 @@ export function reviewQueue(store: Store, publish: () => void, review?: Reviewer
     while (running.size < 2) {
       const job = store.claim([...running.values()].map(row => row.task))
       if (!job) return
-      if (!review) {
-        completed.set(job.report, undefined)
-        store.complete(job.report)
+      const saved = follow?.recovered(job.report)
+      if (saved || !review) {
+        completed.set(job.report, saved)
+        store.complete(job.report, saved)
         completed.delete(job.report)
         continue
       }

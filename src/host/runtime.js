@@ -36,9 +36,22 @@ export function runtime(dir, { preview, link } = {}) {
   const subscribers = new Set()
   let lastNotices
   const configured = existsSync(process.env.NERUKO_MODELS || join(homedir(), '.pi/agent/models.json'))
+  const outgoing = new Set()
+  async function apply(report, { summary, next }, signal) {
+    if (next === 'none') return summary
+    if (next === 'decision') return '请你决定。' + summary
+    const job = actions.follow(report, next, signal, summary)
+    outgoing.add(job)
+    try {
+      const result = await job
+      return result + summary
+    } catch {
+      return '未确认跟进结果，请核对原任务和绑定。' + summary
+    } finally { outgoing.delete(job) }
+  }
   const queue = !preview && reviewQueue(box.events, notify, configured
-    ? async (input, signal) => (await import('../task-review.ts')).reviewTask(input, signal)
-    : undefined)
+    ? async (input, signal) => (await import('../task-review.ts')).reviewOutcome(input, signal)
+    : undefined, { apply, recovered: actions.recovered })
   function notify() {
     if (queue) {
       box.notifications.ingest()
@@ -171,6 +184,7 @@ export function runtime(dir, { preview, link } = {}) {
     async close() {
       clearInterval(timer)
       if (queue) queue.close()
+      await Promise.allSettled(outgoing)
       try { await (await opening)?.close() } finally { actions?.close(); box.close() }
     },
   }

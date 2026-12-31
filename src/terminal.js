@@ -334,7 +334,11 @@ async function chat(client, getTheme, preview, update) {
 export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '', update) {
   switch (command) {
     case 'chat': return chat(client, getTheme, preview, update)
-    case 'report': return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(2).join(' ') }))
+    case 'report': {
+      const terminal = process.env.HC_TERMINAL_ID
+      return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(2).join(' '),
+        ...(terminal && { terminal }) }))
+    }
     case 'replies': return show(await client.call('replies', { lead: args[0] }))
     default: return execute(client, command, args)
   }

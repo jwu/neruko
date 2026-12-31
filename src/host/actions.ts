@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { autoFollow } from './auto-follow.ts'
 import { actionRisk } from './action-risk.ts'
 import { dispatchPolicy, type Plan } from './dispatch-policy.ts'
 import type { ActionInput, ActionStatus, ActionView, ProposalResult, Snapshot, Submission } from './action-types.ts'
@@ -95,11 +96,24 @@ export function openActions(dir: string, execute: Executor) {
     const plan = turn && policy.plan(input, turn)
     const prior = existing(turn, plan)
     if (prior) return view(prior)
+    // A background delivery can finish while foreground discovery is pending.
+    // Reuse that receipt, but leave later explicit requests independent.
+    const automatic = plan?.taskId && db.prepare(`${records} JOIN automatic_followups f ON f.action=a.id
+      WHERE f.task=? AND d.purpose=? AND (d.purpose<>'context' OR json_extract(a.snapshot,'$.text')=?)`)
+    const priorStatus = automatic && automatic.get(plan.taskId!, plan.purpose, plan.text)?.status
     const snapshot = await execute.prepare(plan ? { kind: 'send', project: input.project, text: plan.text } : input)
     signal?.throwIfAborted()
     if (plan) policy.verify(plan, snapshot)
     const concurrent = existing(turn, plan)
     if (concurrent) return view(concurrent)
+    if (automatic && (!priorStatus || ['running', 'unknown'].includes(String(priorStatus)))) {
+      const overlap = automatic.get(plan.taskId!, plan.purpose, plan.text)
+      if (overlap) {
+        db.prepare('INSERT INTO follow_up_links(request,purpose,action) VALUES (?,?,?)')
+          .run(plan.turn.requestId, plan.purpose, overlap.id)
+        return view(overlap)
+      }
+    }
     // Never upgrade an existing proposal, or retry a delivery with a lost receipt.
     const matching = db.prepare(`${records} WHERE a.status IN ('pending','running','unknown') AND
       json_extract(a.snapshot,'$.project')=? AND json_extract(a.snapshot,'$.kind')=? ORDER BY a.rowid DESC`)
@@ -196,6 +210,10 @@ export function openActions(dir: string, execute: Executor) {
     return view(db.prepare(`${records} WHERE a.id=?`).get(id))
   }
   return {
+    ...autoFollow(db, input => execute.prepare(input), (id, snapshot) => {
+      publish()
+      return deliver(id, snapshot)
+    }),
     model: {
       propose: (input: ActionInput, turn: Submission, signal?: AbortSignal) => propose(input, turn, signal), list,
       begin: policy.begin,

@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { agentAddress, agentRoutes } from './agent-routes.js'
-import { ProjectError, validProjectName } from '../core/projects.js'
+import { ProjectError, validProjectName, validAddress } from '../core/projects.js'
 import { root } from '../paths.js'
 
 class OperationError extends Error {
@@ -12,7 +12,7 @@ const text = value => typeof value === 'string' && value.trim() && !value.includ
 const fields = {
   project: validProjectName, machine: validProjectName, address: agentAddress,
   cwd: value => text(value) && isAbsolute(value),
-  lead: text, body: text, text,
+  lead: text, body: text, terminal: validAddress, text,
   kind: value => ['info', 'ask'].includes(value),
   id: value => Number.isSafeInteger(value) && value > 0,
   topic: value => text(value) && /^[a-z][a-z0-9._-]{0,79}$/.test(value),
@@ -113,7 +113,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
       box.reply(p.id, p.body)
       return { id: p.id }
     }],
-    report: [['lead', 'kind', 'body'], p => box.report(p.lead, p.kind, p.body)],
+    report: [['lead', 'kind', 'body', 'terminal'], p => box.report(p.lead, p.kind, p.body, undefined, p.terminal)],
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   function checkPreview(method) {
@@ -125,7 +125,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
       throw invalid('操作参数无效')
     const input = {}
     for (const key of keys) {
-      if (key === 'address' && !Object.hasOwn(params, key)) continue
+      if ((key === 'address' || key === 'terminal') && !Object.hasOwn(params, key)) continue
       if (method === 'subscribe' && key === 'kind' && !Object.hasOwn(params, key)) continue
       const value = params[key]
       const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 : fields[key](value)

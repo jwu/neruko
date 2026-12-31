@@ -23,7 +23,7 @@ export function transcriptScroll() {
     // space below the anchor until the reader scrolls or returns to the tail.
     if (!bottom && !pinned) top = null
     const start = pinned ? top : Math.min(top ?? bottom, bottom)
-    const size = bottom && room > 1 ? Math.min(room - 1, Math.max(1, Math.round(room * room / length))) : 0
+    const size = bottom && room > 1 ? Math.min(room - 1, Math.max(2, Math.round(room * room / length))) : 0
     const track = room - size
     const thumb = bottom ? Math.round(Math.min(start, bottom) * track / bottom) : 0
     return { start, bottom, size, thumb, track, following: top === null }
@@ -78,6 +78,8 @@ export function transcriptScroll() {
       return true
     },
     get anchorId() { return anchor()?.id },
+    get dragging() { return grab !== null },
+    cancelDrag() { grab = null },
     get following() { return top === null },
     follow() { top = grab = null; pinned = false },
   }

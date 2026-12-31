@@ -677,11 +677,80 @@ test('全屏翻页查看历史再回到最新记录，输入保持不变', async
 // Keep one record per line for tests that navigate by exact row counts.
 const plainLeft = { user: 'plain', userAlign: 'left' }
 
+for (const columns of [40, 80]) {
+  test(`TUI-18 ${columns} 列仅聊天末列悬停显示主题轨道，滚动、刷新和失焦不唤起`, async t => {
+    const entries = Array.from({ length: 250 }, (_, id) => ({ id, role: 'user', text: '消息 ' + id }))
+    const paint = painter(themes['one-dark'], 24)
+    const term = await terminal(t, entries, plainLeft, { paint })
+    term.output.columns = columns
+    term.output.emit('resize')
+    const move = (x, y = 3) => term.input.write(`\x1b[<35;${x};${y}M`)
+    const cells = async () => {
+      await term.screen()
+      return Array.from({ length: 19 }, (_, i) => term.rawRow(i + 1).split(`\x1b[${columns}G`)[1] ?? '')
+    }
+    assert.equal((await cells()).join(''), '')
+    term.input.write(`\x1b[<64;${columns};3M`)
+    term.conversation.push({ entries, running: true, partial: '新消息' })
+    assert.equal((await cells()).join(''), '')
+    term.input.write('\x1b[1;5F')
+    const before = await term.screen()
+    move(columns)
+    assert.deepEqual(await cells(), [...Array(17).fill(paint('muted', '│')), ...Array(2).fill(paint('fg', '█'))])
+    assert.deepEqual(await term.screen(), before)
+    for (const button of [1, 2]) {
+      term.input.write(`\x1b[<${button};${columns};3M\x1b[<${button + 32};${columns - 1};3M\x1b[<${button};${columns - 1};3m`)
+      assert.equal((await cells()).join(''), '')
+      assert.deepEqual(await term.screen(), before)
+      assert.deepEqual(copies(term), [])
+      move(columns)
+      await cells()
+    }
+    move(columns, 20)
+    assert.equal((await cells()).join(''), '')
+    move(columns)
+    await cells()
+    term.input.write('\x1b[O\x1b[I')
+    assert.equal((await cells()).join(''), '')
+    // A terminal forwarding only button motion cannot report a later departure.
+    term.input.write(`\x1b[<0;${columns};1M\x1b[<0;${columns};1m`)
+    assert.equal((await cells()).join(''), '')
+    assert.notEqual((await term.screen())[0], before[0])
+    move(columns)
+    await cells()
+    term.conversation.push({ entries: entries.slice(0, 1) })
+    assert.equal((await cells()).join(''), '')
+    term.conversation.push({ entries })
+    assert.equal((await cells()).join(''), '')
+  })
+}
+
+test('TUI-19 拖选到最右列不接管手势，悬停和移开保留反显与再次复制', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: 'user', text: '右侧文字' }))
+  const term = await terminal(t, entries, { user: 'plain' })
+  const bottom = (await term.screen()).findLastIndex(line => line.endsWith('右侧文字')) + 1
+  assert.equal(bottom, 19)
+  drag(term, 72, bottom, 80, bottom)
+  await term.screen()
+  assert.deepEqual(copies(term), ['右侧文字'])
+  term.input.write('\x1b[<35;80;8M')
+  await term.screen()
+  assert.match(term.rawRow(bottom), /\x1b\[7m右侧文字\x1b\[27m\x1b\[80G█/)
+  term.input.write('\x1b[<35;79;8M')
+  await term.screen()
+  assert.doesNotMatch(term.rawRow(bottom), /█/)
+  term.input.write('\x03')
+  await term.screen()
+  assert.deepEqual(copies(term), ['右侧文字', '右侧文字'])
+})
+
 test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位置', async t => {
   const entries = Array.from({ length: 60 }, (_, id) => ({ id, role: 'user', text: `消息 ${id}` }))
   const term = await terminal(t, entries, plainLeft)
   assert.ok(term.text().includes('\x1b[?1006h'))
-  assert.ok(term.text().includes('\x1b[80G┃'))
+  assert.ok(term.text().includes('\x1b[?1003h'))
+  assert.doesNotMatch(term.text(), /\x1b\[80G[█│┃]/)
   term.input.write('前后\x1b[D')
   const latest = await term.screen()
   term.input.write('\x1b[<64;7;8M')
@@ -714,6 +783,7 @@ test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位�
   await term.done
   assert.deepEqual(term.calls, ['前中后'])
   assert.ok(term.text().includes('\x1b[?1006l'))
+  assert.ok(term.text().includes('\x1b[?1003l'))
 })
 
 function numbered(first, end) {
@@ -962,7 +1032,7 @@ test('禁用鼠标时保留翻页键，关闭时不修改鼠标模式', async t 
   assert.notDeepEqual(await term.screen(), latest)
   term.input.write('/quit\r')
   await term.done
-  assert.doesNotMatch(term.text(), /\x1b\[\?100[026][lh]/)
+  assert.doesNotMatch(term.text(), /\x1b\[\?100[02346][lh]/)
 })
 
 test('回答高亮按可见文本换行并对齐气泡，只为模型排版 Markdown 与代码', async t => {

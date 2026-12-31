@@ -81,6 +81,14 @@ TUI-14 识别原始 ETX、Kitty `CSI 99;5u` 和 `CSI 99;9u`，以及 xterm `CSI 
 
 [全屏终端](../src/terminal-screen.js)向上翻到已加载消息的开头时，自动[补读历史](layout.md#同一个操作在各端的含义)。旧消息插入上方后，原来正在阅读的内容留在原处。补读期间收到新回答也不跳到底部。草稿和插入点保持不变。逐行模式只接收[订阅窗口](conversation.md#提交与观察)及后续更新。
 
+### 悬停滚动条
+
+TUI-18 参照本机 Pi 1.12.0 的全屏聊天。其 `pi-coding-agent/dist/modes/interactive/interactive-mode.js` 使用聊天视口和主题的 `scrollbarTrack`、`scrollbarThumb`。本机 Pi 的 One Dark 未单独指定两色，按 `theme/theme-tokens.js` 回退到弱化色和正文色。隔离伪终端实测轨道为 `#5C6370`，滑块使用终端默认前景。Neruko 使用[当前主题](../src/terminal-colors.js)的 `muted` 和 `fg`，One Dark 默认分别为 `#848B98` 和 `#ABB2BF`。无色时仍以字形区分。
+
+Pi 的 `pi-tui/dist/tui-alt-screen.js` 只命中聊天视口最右一列。`layout.js` 在这一列绘制 `│`，悬停时滑块为 `█`。`components/scroll-view.js` 的自动模式还会在滚动时短暂显示 `┃`，移开后延迟隐藏。Neruko 按用户要求省略这两个过渡状态。[屏幕](../src/terminal-screen.js)沿用原有溢出时预留的一列，以免遮挡右侧宽字。只有可滚动、宽度至少 16 列且聊天区至少两行时启用热区。显隐不触发正文重排。[滑块](../src/terminal-scroll.js)高度取可见行数平方除以历史总行数后四舍五入，至少两行并给拖动留一行行程。只有两行时滑块占一行。
+
+[鼠标输入](../src/terminal-input.js)启用全移动报告和 SGR 坐标。无按键移动只更新悬停，滚轮和内容更新不激活。按下热区可直接定位，拖出后隐藏但继续跟踪纵向位置。松开结束抓取，未收到悬停的终端同时隐藏。正文起始的拖选越过热区仍归原选区。缩放、失焦、确认弹窗或溢出消失时清除滚动条交互状态。没有移动或失焦报告时无法感知鼠标离开终端。关闭鼠标时保留键盘翻页。见[隔离复验](../workflows/terminal-selection.md#复验悬停滚动条)。
+
 ## 断线恢复
 
 正式环境的交互式聊天使用[本机订阅](layout.md#恢复本机订阅)。断线期间，当前进程保留草稿和光标。恢复后用完整待决列表更新计数。逐行模式显示最新窗口中尚未显示的消息，全屏模式按消息编号找回阅读位置。

@@ -1,7 +1,7 @@
 import { Transform } from 'node:stream'
 
 const graphicsPrefix = '\x1b_Gi=52418;'
-const controls = /\x1b\[(<[\d;]*(?:[Mm]|(?=[\x00-\x1f]))|\d+;\d+[A-Z~])/
+const controls = /\x1b\[([IO]|<[\d;]*(?:[Mm]|(?=[\x00-\x1f]))|\d+;\d+[A-Z~])/
 const graphicsReply = /([^\x00-\x1f]*)(\x1b\\|\x1b?$|(?=[\x00-\x1f]))/
 const reports = new RegExp(`${controls.source}|${graphicsPrefix}${graphicsReply.source}`, 'g')
 
@@ -46,6 +46,8 @@ function mouseEvent(code, steps) {
   if (!match) return
   const [button, x, y] = match.slice(1).map(Number)
   const base = button & ~28 // Ignore Shift, Alt and Ctrl when identifying the button.
+  if (base === 35 && code.endsWith('M')) return { type: 'hover', x, y }
+  if (base === 1 || base === 2 || base === 33 || base === 34) return { type: 'otherButton', x, y }
   if (base === 64 || base === 65) return { type: 'wheel', lines: steps(button), x, y }
   if (base === 0 || base === 32) {
     const type = code.endsWith('m') ? 'release' : base === 32 ? 'drag' : 'press'
@@ -124,7 +126,7 @@ export function screenInput(source) {
       for (const match of text.matchAll(reports)) {
         const [report, code, reply, terminator] = match
         const type = navigation.get(code)
-        if (code && !type && !code.startsWith('<')) continue
+        if (code && !type && !code.startsWith('<') && code !== 'I' && code !== 'O') continue
         send(text.slice(start, match.index))
         start = match.index + report.length
         if (reply !== undefined) {
@@ -136,8 +138,13 @@ export function screenInput(source) {
           }
           continue
         }
+        if (code === 'I' || code === 'O') {
+          if (code === 'O') input.emit('pointer', { type: 'blur' })
+          continue
+        }
         const event = type ? { type } : mouseEvent(code, steps)
-        if (event) input.emit('scroll', event)
+        // Passive pointer updates must not interrupt double Ctrl+C or postpone TUI handoff.
+        if (event) input.emit(event.type === 'hover' || event.type === 'otherButton' ? 'pointer' : 'scroll', event)
       }
       if (!pending) {
         const tail = text.slice(start)

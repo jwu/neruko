@@ -42,6 +42,12 @@ node --test tests/terminal-clipboard.test.ts tests/terminal-table.test.js tests/
 1. **检查首次拖选**。运行 `node --test --test-name-pattern TUI-17 tests/terminal-input.test.js tests/terminal-screen.test.js tests/terminal-upgrade-pty.test.js`。在 40×24、80×24 的模拟 macOS 前端不发送 Super+C。分别从聊天、输入框、跨区和弹窗拖选，核对每次松开只有一条替身写入，成功时右上角出现 `Copied!`。第 23 行只含与列数相同的横线。
 2. **检查按键和位置**。依次发送 Control+C、Super+C 和兼容键，再次选取草稿和跨区文字。逐帧检查第 23 行始终为整行横线，不能闪现按键名称或按钮。检查每次复制的内容与次数，复核回答中、待决、复制失败及远程反馈。单击第 23 行第 4 列，检查写入数不变，弹窗也没有决定操作。光标原在「草稿」中间，插入「原」后第 22 行应含「草原稿」，第 24 行仍是状态栏。
 
+## 复验悬停滚动条
+
+1. **对照 Pi**。在 Pi 1.12.0 的安装目录核对[热区和样式来源](../specs/terminal.md#悬停滚动条)。用本机 `createChatViewport` 和 `renderLayoutFrame` 在 40×24 和 80×24 伪终端渲染 100 行虚构内容，给编辑器和页脚留四行。经 `TuiAltScreen.handleMouseEvent` 送入无按键移动。按屏幕一基坐标，只有第 40 或 80 列的前 20 行命中。滚到偏移 40 时，悬停滑块占第 9 至 12 行。内置主题和用户主题的色值可能不同。
+2. **复验 Neruko**。在仓根运行 `node --test --test-name-pattern='TUI-1[89]' tests/terminal-input.test.js tests/terminal-screen.test.js tests/terminal-upgrade-pty.test.js`。两种宽度分别核对初始末列为空，输入 `CSI <35;40;8M` 或 `CSI <35;80;8M` 后，17 行聊天样例的末列从上到下为 `│││││││││││││││██`。左移一格或进入草稿区后恢复原画面，右侧换行和首行不变。终端转发情况需在实际前端另验。
+3. **检查事件归属**。检查滚轮、流式追加和新消息不会唤起隐藏的轨道。按住最右列拖出后，轨道隐藏，画面仍跟随纵向位置。松开后再拖不滚动。换成不足一屏的内容或缩放，旧列没有残影。拖选右侧文字，核对剪贴板替身只收到原文一次。省略无按键移动，按下和释放仍能定位且不残留。按住中键或右键移出，轨道消失，阅读位置和复制次数不变。两次 Control+C 之间的被动移动不打断退出，滚轮仍会打断。不要向个人对话注入输入。
+
 ## 定位偏差
 
 - 漏字、混入装饰或反显错列时，先对照[屏幕排版](../src/terminal-screen.js)提供的片段和[表格](../src/terminal-table.js)的单元格位置。再查[选择器](../src/terminal-selection.ts)的显示列、字素边界和续行标记。弹窗用绝对列定位覆盖旧行，单纯去掉控制码会把两层文字拼在一起。

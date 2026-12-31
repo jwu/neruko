@@ -98,6 +98,17 @@ test('本机 macOS 每次滚动一行，其他终端快速滚动时加速，换�
   assert.deepEqual(events.map(event => event.lines), [-1, localMac ? -1 : -2, -1, 1])
 })
 
+test('TUI-18 分包悬停、带修饰键的移动和焦点报告不写入草稿', async t => {
+  const { source, input, events } = capture(t)
+  input.on('data', chunk => events.push(chunk.toString()))
+  input.on('pointer', event => events.push(event))
+  input.on('scroll', () => assert.fail('悬停不属于滚动操作'))
+  for (const byte of Buffer.from('a\x1b[<35;40;7M\x1b[<63;39;7M\x1b[O\x1b[Ib')) source.write(Buffer.of(byte))
+  source.end()
+  await once(input, 'end')
+  assert.deepEqual(events, ['a', { type: 'hover', x: 40, y: 7 }, { type: 'hover', x: 39, y: 7 }, { type: 'blur' }, 'b'])
+})
+
 test('左键按下、拖动、释放和导航按键与普通输入保持原有顺序', async t => {
   const { source, input, events } = capture(t)
   input.on('data', chunk => events.push(chunk.toString()))

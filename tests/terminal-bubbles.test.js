@@ -146,7 +146,8 @@ test('40 列刚好出现滚动条时重复刷新不改变气泡宽度', async t 
   const entries = [{ ...greeting, text: '中'.repeat(197) }]
   const term = screen(t, entries)
   const narrow = (await term.draw(40)).slice(0, -7)
-  assert.ok(narrow.some(line => line.includes('┃')))
+  assert.ok(narrow.some(line => width(line) === 39))
+  assert.ok(narrow.every(line => !line.includes('█') && !line.includes('┃')))
   for (let i = 0; i < 3; i++) assert.deepEqual((await term.draw(40, { entries })).slice(0, -7), narrow)
   await term.draw(80)
   assert.deepEqual((await term.draw(40)).slice(0, -7), narrow)

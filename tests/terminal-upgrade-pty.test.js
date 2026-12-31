@@ -16,14 +16,20 @@ const entries = Array.from({ length: 80 }, (_, i) => ({ id: i + 1, role: 'assist
 
 // stdin and stdout of the driver are pipes. Only the CLI owns the slave tty.
 const driver = `
-import fcntl, os, pty, select, struct, subprocess, sys, termios
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, int(sys.argv[1]), 0, 0))
 os.environ['PATH'] = os.environ['HOME']
 child = subprocess.Popen(sys.argv[2:], stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 while True:
-    for fd in select.select([0, master], [], [])[0]:
+    for fd in select.select([0, master, 3], [], [])[0]:
+        if fd == 3:
+            columns = os.read(fd, 1)[0]
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 24, columns, 0, 0))
+            # The detached driver group has no controlling terminal.
+            os.killpg(os.getpgrp(), signal.SIGWINCH)
+            continue
         try: data = os.read(fd, 65536)
         except OSError: data = b''
         if not data: sys.exit(child.wait())
@@ -95,7 +101,7 @@ async function fixture(t, mode, columns = 80, settings, platform = process.platf
     }
   }
   const proc = spawn('python3', ['-I', '-c', driver, String(columns), process.execPath, 'neruko.js', 'chat'], {
-    cwd: join(base, 'current'), detached: true,
+    cwd: join(base, 'current'), detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, HOME: home, NERUKO_HOME: data, TERM: 'xterm-256color',
       NERUKO_MODELS: join(home, 'models.json'),
       ...(clipboard && { WAYLAND_DISPLAY: 'fake' }),
@@ -124,6 +130,7 @@ async function fixture(t, mode, columns = 80, settings, platform = process.platf
     colors: settings => writeFileSync(join(data, 'terminal.json'), JSON.stringify(settings)),
     wait, send: text => proc.stdin.write(text), offer: () => offer(), finish: () => publish({}),
     starts: () => readFileSync(join(home, 'starts'), 'utf8').trim().split('\n').map(row => row.split(' ')),
+    resize: columns => proc.stdio[3].write(Buffer.from([columns])),
     screen: () => output.split('\x1b[?1049h').at(-1),
     deploy() {
       symlinkSync(`releases/${next}`, join(base, 'switch'))
@@ -197,6 +204,81 @@ function selectionDriver(t, tty) {
 const mixed = [{ id: 1, role: 'user', text: '输入文字' }, { id: 2, role: 'assistant',
   text: '# 标题\n```js\n  const n = 1\n```\n| 项目 | 值 |\n| --- | --- |\n| 中文 | 42 |\n尾行' }]
 for (const columns of [40, 80]) {
+  test('TUI-19 ' + columns + ' 列聊天区滚动条悬停、拖动和右侧选文', { timeout: 15000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, { bubbles: { user: 'plain' } })
+    const { mouse, release, locate, drag, finish } = selectionDriver(t, tty)
+    const move = (x, y = 8) => mouse(35, [x, y])
+    // Only the first 17 rows belong to chat. Resolve CSI G before checking the last cell.
+    const chat = () => screenRows(tty).slice(0, 17).map(raw => {
+      const line = raw.replace(/\x1b\[[\d;]*m/g, '')
+      return line.replace(/\x1b\[(\d+)G/, (_, x, index) => ' '.repeat(x - 1 - width(line.slice(0, index))))
+    })
+    const hidden = () => assert.doesNotMatch(chat().join('\n'), /[┃█│]/)
+    const bar = (pattern, cols = columns) => t.waitFor(() => {
+      const rows = chat()
+      assert.match(rows.map(line => line.at(-1)).join(''), pattern)
+      for (const line of rows) assert.equal(width(line), cols)
+    })
+    const history = [...entries, { id: 81, role: 'user', text: '一二三四五六七八九十'.repeat(4) + '最右' }]
+    tty.send(move(columns) + '草')
+    await tty.wait('> 草')
+    hidden()
+    tty.publish({ entries: history })
+    await tty.wait('最右')
+    hidden()
+    const before = chat()
+    assert.ok(locate('最右')[1] > locate('一二三四')[1])
+    tty.send(move(columns - 1) + '稿\x1b[D')
+    await tty.wait('草稿')
+    hidden()
+    tty.send(move(columns))
+    await bar(/^│+██$/)
+    assert.deepEqual(chat().map(row => row.slice(0, -1).trimEnd()), before.map(row => row.trimEnd()))
+    tty.send(move(columns - 1))
+    await t.waitFor(() => assert.deepEqual(chat(), before))
+    tty.send(mouse(64, [columns, 8]))
+    await t.waitFor(() => assert.ok(!chat().join('').includes('最右')))
+    hidden()
+    tty.send(mouse(65, [columns, 8]))
+    await t.waitFor(() => assert.deepEqual(chat(), before))
+
+    tty.send(mouse(0, [columns, 1]))
+    await bar(/^██│+$/)
+    assert.ok(locate('Neruko ·'))
+    tty.send(release([columns, 1]))
+    await t.waitFor(hidden)
+    tty.send(mouse(0, [columns, 1]) + mouse(32, [columns, 9]))
+    await bar(/^│+██│+$/)
+    tty.send(mouse(32, [10, 7]))
+    await t.waitFor(hidden)
+    assert.ok(chat().some(row => row.includes('历史')))
+    tty.send(mouse(32, [10, 17]))
+    await t.waitFor(() => assert.deepEqual(chat(), before))
+    tty.send(release([10, 17]) + mouse(32, [10, 1]) + move(columns))
+    await bar(/^│+██$/)
+    assert.ok(locate('最右'))
+    assert.deepEqual(tty.copies(), [])
+
+    tty.send(mouse(0, [columns, 17]) + release([columns, 17]))
+    tty.publish({ entries: history, running: true, partial: '流式追加' })
+    await tty.wait('流式追加')
+    await bar(/^│+█+$/)
+    const resized = columns === 40 ? 80 : 40
+    tty.resize(resized)
+    await t.waitFor(() => assert.equal(plain(screenRows(tty)[22]), '─'.repeat(resized)))
+    hidden()
+    tty.send(move(resized))
+    await bar(/^│+█+$/, resized)
+    tty.send(move(resized, 22))
+    await t.waitFor(hidden)
+    tty.publish({ entries: [...history, { id: 82, role: 'user', text: '右侧文字' }] })
+    await tty.wait('右侧文字')
+    const edge = locate('右侧文字', true)
+    assert.equal(edge[0], resized - 1)
+    await drag(edge, locate('右侧文字'), '右侧文字')
+    await finish()
+  })
+
   test('TUI-12 ' + columns + ' 列标题、命令、气泡、代码表格与跨区双向拖选', { timeout: 20000 }, async t => {
     const tty = await fixture(t, 'regions', columns)
     const { locate, drag, finish } = selectionDriver(t, tty)
@@ -356,7 +438,7 @@ for (const columns of [40, 80]) {
     await finish()
   })
 
-  test('TUI-15 TUI-16 TUI-17 ' + columns + ' 列 Windows 回答中复制保留草稿，无选区 Ctrl+C 清空并连按退出', { timeout: 20000 }, async t => {
+  test('TUI-15 TUI-16 TUI-17 TUI-19 ' + columns + ' 列 Windows 回答中复制保留草稿，无选区 Ctrl+C 清空并连按退出', { timeout: 20000 }, async t => {
     const tty = await fixture(t, 'regions', columns, undefined, 'win32')
     const { locate, drag, check, click } = selectionDriver(t, tty)
     tty.send('草稿\x1b[D')
@@ -380,7 +462,10 @@ for (const columns of [40, 80]) {
     await t.waitFor(() => assert.equal(plain(screenRows(tty)[21]).trim(), '>'))
     tty.send('再次输入')
     await tty.wait('再次输入')
-    await tty.quit(interrupt.repeat(2))
+    // A wheel event interrupts the pair. Passive motion and focus reports do not.
+    tty.send(interrupt + '\x1b[<64;4;3M' + interrupt + '继续')
+    await tty.wait('> 继续')
+    await tty.quit(interrupt + '\x1b[<35;5;3M\x1b[O\x1b[I' + interrupt)
     assert.deepEqual(tty.copies(), Array(3).fill('流式正文'))
     assert.ok(!tty.screen().includes('\x1b]52;'))
   })

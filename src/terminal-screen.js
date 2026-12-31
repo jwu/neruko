@@ -1,5 +1,5 @@
 import width from 'string-width'
-import { textSelection } from './terminal-selection.ts'
+import { textSelection, overlayText, plain } from './terminal-selection.ts'
 import { copyText } from './terminal-clipboard.ts'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
 import { layoutAnswer } from './terminal-highlight.js'
@@ -21,7 +21,7 @@ function fitLine(text, columns) {
   return line
 }
 
-function footer(view, pending, submitted, sending, columns, paint, versions) {
+function footer(view, pending, submitted, sending, columns, paint, versions, parts) {
   const error = view.offline || view.failed
   const [status, dot] = view.offline ? ['离线，正在重连', 'statusError']
     : view.failed ? ['Failed', 'statusError']
@@ -46,6 +46,11 @@ function footer(view, pending, submitted, sending, columns, paint, versions) {
   for (const [text, color] of items) left += paint('muted', separator) + paint(color, text)
   const room = columns - size()
   const right = versions?.footer(room, paint) ?? ''
+  if (label.trim()) parts.push({ left: 2, text: plain(left).slice(2) })
+  if (right) {
+    const text = plain(right).trimStart()
+    parts.push({ left: columns - width(text), text })
+  }
   return left + (right ? ' '.repeat(room - width(right)) + right : '')
 }
 
@@ -134,16 +139,19 @@ export function message(role, text, columns, paint, bubbles = {}, highlight = fa
   const pad = alignRight ? ' '.repeat(Math.max(0, columns - size - frame)) : ''
   if (content) {
     const source = lead + (answer?.source ?? bodyText)
+    heading.forEach((row, i) => { content[i] = [{ left: 0, text: plain(row), continuation: i > 0 }] })
+    if (title) content[heading.length] = [{ left: 3, text: 'Neruko' }]
+    const start = pad.length + (border ? 2 : width(left))
     let offset = 0
     for (const [i, row] of rows.entries()) {
-      const skip = Math.max(0, lead.length - offset)
-      if (offset >= lead.length || skip < row.length) {
-        content[heading.length + Number(!!border) + i] = {
-          area: 'chat', text: row.slice(skip),
-          left: pad.length + (border ? 2 : width(left)) + width(row.slice(0, skip)),
-          continuation: offset > lead.length && source[offset - 1] !== '\n',
-        }
-      }
+      const cells = answer && answer.fragments.get(offset - lead.length)
+      const continuation = offset > 0 && source[offset - 1] !== '\n'
+      const index = heading.length + Number(!!border) + i
+      if (cells) content[index] = cells.map(cell => ({ ...cell, left: start + cell.left }))
+      else if (inline && !bubbles.heading && style === 'powerline' && !i && row.startsWith(label)) {
+        content[index] = [{ left: start, text: 'Neruko' }]
+        if (row.length > prefix.length) content[index].push({ left: start + width(prefix), text: row.slice(prefix.length) })
+      } else content[index] = [{ left: start, text: row, continuation }]
       offset += row.length
       if (source[offset] === '\n') offset++
     }
@@ -196,7 +204,7 @@ function draftRow(text, offset, columns, prefix) {
     after += segment
   }
   return { line: prefix + before + after, cursor, glyph: graphemes.segment(after).containing(0)?.segment, index: prefix.length + before.length,
-    content: { area: 'draft', left: width(prefix), text: before + after } }
+    content: [{ left: width(prefix), text: before + after }] }
 }
 
 function draft(rl, columns, height, paint) {
@@ -290,6 +298,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const output = process.stdout
   const scroll = transcriptScroll()
   const selection = textSelection()
+  let copyPress, copyVisible = false
   let historyContent = [], copyRow, copyTimer, copyStatus = '', copying = false, stopColors
   // Capture each release before another drag can replace the selection.
   const copies = []
@@ -299,11 +308,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     latestCopy = undefined
     copyStatus = ''
   }
-  async function copy() {
-    if (!selection.text) return
+  async function copy(text = selection.text) {
+    if (!text.trim()) return
     dismissCopy()
     refresh()
-    latestCopy = { text: selection.text }
+    latestCopy = { text }
     copies.push(latestCopy)
     if (copying) return
     copying = true
@@ -340,13 +349,15 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let briefs, deliveryError, sending = false, restoringDraft = false
   // A retry only stages editable text. It must be visible before Enter can send it.
   function retryKey(_, key) {
-    if (decision?.busy || rl.input.isPasting?.() || rl.input.restoring) return
+    if (rl.input.isPasting?.() || rl.input.restoring) return
     const sequence = key.sequence
-    if (selection.text && (sequence === '\x18' || sequence === '\x1b[120;5u')) {
+    if (!selection.dragging && selection.layer === decision?.layer && selection.text && (sequence === '\x18' || sequence === '\x1b[120;5u')) {
       Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
       void copy()
       return
     }
+    if (decision?.busy) return
+    copyPress = undefined
     selection.clear()
     if (restoringDraft && ['\r', '\n', '\x1b[13u'].includes(sequence)) {
       Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
@@ -450,6 +461,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     positions.clear()
     // The header must not disappear when the scrollbar takes the last column.
     const rows = header(pending).split('\n').filter(line => width(line) <= (output.columns || 80))
+    rows.forEach((line, i) => {
+      const text = plain(line).trimStart()
+      if (text && !(theme.logo && i < 3)) historyContent[i] = [{ left: width(line) - width(text), text }]
+    })
     // Reflow committed entries only when they enter the window or its width changes.
     const visible = new Map()
     function append(lines) {
@@ -459,7 +474,12 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       for (const notice of notices) {
         if (notice.after !== after) continue
         if (notice.notification) positions.set(notice.notification, rows.length)
-        append(wrap(notice.text, columns))
+        for (const paragraph of clean(notice.text).split('\n')) {
+          wrap(paragraph, columns).forEach((text, i) => {
+            historyContent[rows.length] = [{ left: 0, text, continuation: i > 0 }]
+            rows.push(text)
+          })
+        }
       }
     }
     const framedUser = Boolean(corners[bubbleStyle('user', columns, bubbles)])
@@ -477,7 +497,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     cache = visible
     replyRow = rows.length
     if (view.running && view.partial) appendMessage('assistant', view.partial)
-    if (view.failed) append(wrap('本次回答失败。', columns).map(row => paint('error', row)))
+    if (view.failed) wrap('本次回答失败。', columns).forEach((text, i) => {
+      historyContent[rows.length] = [{ left: 0, text, continuation: i > 0 }]
+      rows.push(paint('error', text))
+    })
     // A long live preview must not push a command result out of sight.
     appendNotices(last)
     scroll.reflow(marks)
@@ -500,6 +523,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
     const input = draft(rl, columns, height - labels.length, paint)
     if (labels.length) {
+      input.content.unshift(...labels.map(text => [{ left: 0, text }]))
       input.lines.unshift(...labels.map(line => paint('warning', line)))
       input.row += labels.length
     }
@@ -563,7 +587,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const target = Math.max(0, Math.min(replyRow - start, room))
       const row = lift ? bottomRow - Math.round((bottomRow - target) * step / 4) : active ? target : bottomRow
       const trail = suffix ? paint('info', suffix) : ''
-      content.splice(row, 0, undefined)
+      content.length = bottomRow
+      const label = active && face.includes('正在') ? face.slice(face.indexOf('正在')) : ''
+      content.splice(row, 0, label ? [{ left: width(face) - width(label), text: label }] : undefined)
       lines.splice(row, 0, paint(active ? 'info' : 'neruko', face) + trail)
     }
     if (scrollbar) {
@@ -597,6 +623,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const labelRow = lines.length - (columns >= edge + 13 ? 1 : 3)
       if (caption) {
         const indent = graphics ? edge + 2 : 2
+        content[labelRow] = [{ left: width(lines[labelRow]) + indent, text: caption }]
         lines[labelRow] += ' '.repeat(indent) + paint('info', caption)
       }
       // Move extra notices alongside the portrait if the divider is full.
@@ -606,7 +633,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
           const item = items.pop()
           const row = slots.pop()
           const room = columns - Math.max(graphics ? edge : 0, width(lines[row]))
-          if (width(item) <= room) lines[row] += ' '.repeat(columns - width(lines[row]) - width(item)) + paint('warning', item)
+          if (width(item) <= room) {
+            content[row] = [{ left: columns - width(item), text: item }]
+            lines[row] += ' '.repeat(columns - width(lines[row]) - width(item)) + paint('warning', item)
+          }
           rule = ` ${items.join(' · ')} `
         }
       }
@@ -625,6 +655,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (height > input.lines.length + 2) {
       const available = columns - width(left) - width(rule)
       const role = failure ? 'statusError' : hint ? 'muted' : 'warning'
+      if (rule) content[lines.length] = [{ left: columns - width(rule.trimStart()), text: rule.trim() }]
       lines.push(left + paint('info', '─'.repeat(available)) + paint(role, rule))
     }
     // A stacked popup needs five rows. On very short screens lend it the
@@ -633,39 +664,65 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (borrowRule) lines.push('')
     const cursorRow = lines.length + input.row + 1
     lines.push(input.lines[0])
-    decision?.overlay(lines, columns, room)
+    const popup = []
+    decision?.overlay(lines, columns, room, popup)
     lines.push(...input.lines.slice(1))
     input.content.forEach((row, i) => { content[lines.length - input.content.length + i] = row })
-    if (decision?.busy) selection.clear()
-    selection.paint(lines, content)
-    const cursor = input.cursor + 1
-    if (!selection.text) {
-      const line = lines[cursorRow - 1]
-      const block = '\x1b[7m' + paint('fg', input.glyph ?? ' ') + '\x1b[27m'
-      lines[cursorRow - 1] = input.glyph
-        ? line.slice(0, input.index) + block + line.slice(input.index + input.glyph.length)
-        : line + `\x1b[${cursor}G` + block
+    const layer = decision?.layer
+    if (layer !== selection.layer) {
+      copyPress = undefined
+      selection.clear()
+      dismissCopy()
     }
+    const selectable = decision?.active ? popup : content
     copyRow = undefined
     if (height >= 3 && !borrowRule) {
       let label = ''
-      if (selection.text && columns >= 4) {
+      if ((selection.dragging ? copyVisible : selection.text) && columns >= 4) {
         copyRow = lines.length + 1
         label = columns >= 17 ? '[ Copy ] Ctrl+X ' : columns >= 8 ? '[ Copy ]' : 'Copy'
+        selectable[lines.length] = [{ left: columns >= 8 ? 2 : 0, text: 'Copy' }]
+        if (columns >= 17) selectable[lines.length].push({ left: 9, text: 'Ctrl+X' })
       }
       lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
     }
     if (height >= 2) {
       const failedSend = decision?.warning ? decision.retry : deliveryError?.line
       const state = failedSend && !inFlight && !view.running ? { ...view, failed: true } : view
-      lines.push(footer(state, pending, submitted, inFlight, columns, paint, versions))
+      const parts = []
+      content[lines.length] = parts
+      lines.push(footer(state, pending, submitted, inFlight, columns, paint, versions, parts))
     }
-    // Overpaint the first row after layout. The row diff restores its latest
-    // contents when the flash expires, even if the transcript changed meanwhile.
-    if (copyStatus && !decision?.busy && room > 0) {
+    // Overpaint after layout. The next gesture sees only unobscured cells.
+    if (columns < 2) {
+      // A full-width glyph cannot occupy a single terminal cell.
+      lines.forEach((line, i) => {
+        if (width(line) <= columns) return
+        lines[i] = fitLine(plain(line), columns)
+        if (selectable[i]) selectable[i] = lines[i] ? [{ left: 0, text: lines[i] }] : []
+      })
+    }
+    const firstRow = selectable[0]
+    if (copyStatus && room > 0 && !popup[0]) {
       const label = width(copyStatus) + 2 <= columns ? ' ' + copyStatus + ' ' : fitLine(copyStatus, columns)
       const column = copyStatus === 'Copied!' ? columns - width(label) + 1 : 1
-      lines[0] += `\x1b[${column}G\x1b[7m` + label + '\x1b[27m'
+      const prefix = lines[0] + `\x1b[${column}G\x1b[7m`
+      selectable[0] = overlayText(selectable[0], column - 1, label, prefix.length)
+      lines[0] = prefix + label + '\x1b[27m'
+    }
+    selection.paint(lines, selectable, layer, firstRow)
+    if (!selection.active && copyRow) {
+      lines[copyRow - 1] = paint('info', '─'.repeat(columns))
+      selectable[copyRow - 1] = undefined
+      copyRow = undefined
+    }
+    const cursor = input.cursor + 1
+    if (!selection.text && !popup[cursorRow - 1] && width(input.glyph ?? ' ') <= columns) {
+      const line = lines[cursorRow - 1]
+      const block = '\x1b[7m' + paint('fg', input.glyph ?? ' ') + '\x1b[27m'
+      lines[cursorRow - 1] = input.glyph
+        ? line.slice(0, input.index) + block + line.slice(input.index + input.glyph.length)
+        : line + `\x1b[${cursor}G` + block
     }
     render(lines, image, cursorRow, input.cursor + 1)
     restoringDraft = false
@@ -698,6 +755,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   }
   function resize() {
     selection.clear()
+    copyPress = undefined
     copyRow = undefined
     decision?.resize()
     previous = []
@@ -735,31 +793,56 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   }
   function navigate(event) {
     if (closed || rl.input.isPasting?.() || (!mouse && event.x !== undefined)) return
-    if (decision?.busy) {
-      if (event.type === 'wheel') decision.turn(Math.sign(event.lines))
-      return
-    }
     const columns = output.columns || 80
-    const { room } = viewport(columns, output.rows || 24)
-    if (event.type === 'press' && selection.text && event.y === copyRow && event.x <= Math.min(8, columns)) {
-      void copy()
-      return
+    const pointer = ['press', 'drag', 'release'].includes(event.type)
+    if (pointer && (!Number.isSafeInteger(event.x) || !Number.isSafeInteger(event.y) ||
+        event.x < 1 || event.x > columns || event.y < 1 || event.y > (output.rows || 24))) {
+      copyPress = undefined
+      selection.clear()
+      scroll.move({ type: 'release' }, history.length, 0, columns)
+      return refresh()
     }
-    if (['press', 'drag', 'release'].includes(event.type)) {
-      if (event.type === 'press') {
-        dismissCopy()
+    if (selection.layer !== decision?.layer) return
+    if (decision?.busy && !pointer) {
+      if (event.type === 'wheel') {
         selection.clear()
+        copyPress = undefined
+        decision.turn(Math.sign(event.lines))
         refresh()
       }
-      if (!(event.type === 'press' && scrollbar && event.x === columns && event.y <= room) &&
+      return
+    }
+    const { room } = viewport(columns, output.rows || 24)
+    if (pointer) {
+      if (event.type === 'press') {
+        copyPress = undefined
+        copyVisible = Boolean(copyRow)
+        if (selection.text && event.y === copyRow && event.x <= (columns >= 8 ? 8 : 4)) {
+          copyPress = { ...event, frame: selection.frame }
+          return
+        }
+        selection.clear()
+        refresh()
+      } else if (copyPress) {
+        const press = copyPress
+        copyPress = undefined
+        if (event.type === 'release' && event.x === press.x && event.y === press.y && event.y === copyRow) {
+          void copy()
+          return
+        }
+        selection.pointer('press', press.x - 1, press.y - 1, press.frame)
+      }
+      if (!(event.type === 'press' && !decision?.active && scrollbar && event.x === columns && event.y <= room) &&
           selection.pointer(event.type, event.x - 1, event.y - 1)) {
         if (event.type === 'release' && selection.text.trim()) void copy()
         return refresh()
       }
     } else if (selection.active) {
+      copyPress = undefined
       selection.clear()
       refresh()
     }
+    if (decision?.busy) return
     const moved = scroll.move(event, history.length, room, columns, typeof view.before === 'string')
     if (!moved) return
     restore = undefined
@@ -830,7 +913,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   rl.input.prependListener('keypress', retryKey)
   if (decision) {
     output.write('\x1b[?2004h')
-    guardDecisionKeys(rl, decision, draftBreak)
+    guardDecisionKeys(rl, decision, draftBreak, () => {
+      if (selection.dragging || !selection.text || selection.layer !== decision.layer) return false
+      void copy()
+      return true
+    })
   }
   rl.on('line', submit)
   rl.input.on('keypress', keypress)

@@ -105,11 +105,12 @@ function scan(text, columns, highlight) {
         block = undefined
       }
     } else if (!block) {
-      const table = columns && line.includes('|') && tableAt(lines, i, columns)
+      const content = []
+      const table = columns && line.includes('|') && tableAt(lines, i, columns, content)
       if (table) {
         const from = start
         for (; i < table.end; i++) start += lines[i].length + 1
-        ranges.push({ start: from, end: start - 1, role: 'table', rows: table.rows })
+        ranges.push({ start: from, end: start - 1, role: 'table', rows: table.rows, content })
         i--
         continue
       }
@@ -128,13 +129,21 @@ export function highlightAnswer(text) {
 // Project source offsets onto visible text before measuring or adding ANSI.
 export function layoutAnswer(text, columns, highlight) {
   const spans = scan(text, columns, highlight)
+  const fragments = new Map()
   let source = '', cursor = 0
   const startsWithTable = spans[0]?.role === 'table' && spans[0].start === 0
   for (const span of spans) {
     source += text.slice(cursor, span.start)
     let value = text.slice(span.start, span.end)
     cursor = span.end
-    if (span.rows) value = span.rows.join('\n')
+    if (span.rows) {
+      let offset = source.length
+      span.rows.forEach((row, i) => {
+        fragments.set(offset, span.content[i])
+        offset += row.length + 1
+      })
+      value = span.rows.join('\n')
+    }
     else if (span.role === 'escaped') value = value.slice(1)
     else if (span.role === 'inlineCode') value = value.slice(1, -1)
     else if (['italic', 'strike', 'strong'].includes(span.role)) {
@@ -147,5 +156,5 @@ export function layoutAnswer(text, columns, highlight) {
     source += value
     span.end = source.length
   }
-  return { source: source + text.slice(cursor), spans, startsWithTable }
+  return { source: source + text.slice(cursor), spans, startsWithTable, fragments }
 }

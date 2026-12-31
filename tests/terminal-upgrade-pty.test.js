@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { stripVTControlCharacters as plain } from 'node:util'
+import width from 'string-width'
 import { channel, endpoint } from '../src/local.js'
 
 const old = 'a'.repeat(40), next = 'b'.repeat(40)
@@ -29,11 +30,12 @@ while True:
         os.write(master if fd == 0 else 1, data)
 `
 
-async function fixture(t, mode, columns = 80) {
+async function fixture(t, mode, columns = 80, settings) {
   const home = realpathSync(mkdtempSync('/tmp/neruko-pty-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const base = join(home, '.local/share/neruko'), data = join(home, 'data')
   mkdirSync(data)
+  if (settings) writeFileSync(join(data, 'terminal.json'), JSON.stringify(settings))
   for (const commit of [old, next]) {
     const dir = join(base, 'releases', commit)
     mkdirSync(dir, { recursive: true })
@@ -57,7 +59,8 @@ async function fixture(t, mode, columns = 80) {
         }
       }
     }`)
-  let commit = old, peer, offer, publish
+  const clipboard = mode === 'copy' || mode === 'regions'
+  let commit = old, peer, offer, publish, notify
   const calls = []
   const server = createServer(socket => {
     const wire = channel(socket, { server: true })
@@ -66,11 +69,12 @@ async function fixture(t, mode, columns = 80) {
       if (method === 'watchConversation') {
         peer = wire
         // Put a right-aligned bubble border under the flash.
-        const history = mode === 'copy' ? entries.map(entry => entry.id === 80
+        const history = mode === 'regions' ? [] : mode === 'copy' ? entries.map(entry => entry.id === 80
           ? { ...entry, text: '历史80\n末行' } : { ...entry, role: 'user' }) : entries
         publish = state => wire.send({ id, value: { entries: history, before: null, ...state } })
         return publish(mode === 'stream' && commit === next ? { running: true, partial: '流式内容' } : {})
       }
+      if (method === 'watchNotifications' || method === 'watchTaskBriefs') notify = item => wire.send({ id, value: [item] })
       if (method === 'watchActions') offer = () => wire.send({ id, value: [{
         kind: 'send', id: 'demo', project: 'demo', address: 'test', status: 'pending', text: '请确认',
       }] })
@@ -80,18 +84,20 @@ async function fixture(t, mode, columns = 80) {
   server.listen(endpoint(data))
   await once(server, 'listening')
   t.after(() => server.close())
-  if (mode === 'copy') {
+  if (clipboard) {
+    writeFileSync(join(home, 'copies'), '')
     for (const tool of ['pbcopy', 'wl-copy']) {
       writeFileSync(join(home, tool), `#!${process.execPath}
         const fs = require('node:fs')
-        fs.appendFileSync(process.env.HOME + '/copies', fs.readFileSync(0, 'utf8') + '\\n')
+        fs.appendFileSync(process.env.HOME + '/copies', JSON.stringify(fs.readFileSync(0, 'utf8')) + '\\n')
       `, { mode: 0o700 })
     }
   }
   const proc = spawn('python3', ['-I', '-c', driver, String(columns), process.execPath, 'neruko.js', 'chat'], {
     cwd: join(base, 'current'), detached: true,
     env: { PATH: process.env.PATH, HOME: home, NERUKO_HOME: data, TERM: 'xterm-256color',
-      ...(mode === 'copy' && { COPY_TEST: '1', WAYLAND_DISPLAY: 'fake' }),
+      NERUKO_MODELS: join(home, 'models.json'),
+      ...(clipboard && { COPY_TEST: '1', WAYLAND_DISPLAY: 'fake' }),
       ...(mode === 'selection' && { SSH_TTY: 'test', COLORTERM: 'truecolor' }),
       NODE_OPTIONS: `--require=${home}/probe.cjs` },
   })
@@ -110,9 +116,10 @@ async function fixture(t, mode, columns = 80) {
     }
     assert.fail(`Missing ${text}, RPC ${calls}, output ${plain(output).slice(-1500)}`)
   }
-  await wait(mode === 'copy' ? '0 Agents' : 'Host aaaaaaa · TUI aaaaaaa')
+  await wait(clipboard ? '0 Agents' : 'Host aaaaaaa · TUI aaaaaaa')
   return {
-    copies: () => readFileSync(join(home, 'copies'), 'utf8'),
+    copies: () => readFileSync(join(home, 'copies'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)),
+    publish: state => publish(state), notify: item => notify(item),
     colors: settings => writeFileSync(join(data, 'terminal.json'), JSON.stringify(settings)),
     wait, send: text => proc.stdin.write(text), offer: () => offer(), finish: () => publish({}),
     starts: () => readFileSync(join(home, 'starts'), 'utf8').trim().split('\n').map(row => row.split(' ')),
@@ -133,17 +140,171 @@ async function fixture(t, mode, columns = 80) {
   }
 }
 
+function screenRows(tty) {
+  const lines = []
+  for (const [, row, line] of tty.screen().matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g))
+    lines[Number(row) - 1] = line
+  return lines
+}
+
+function selectionDriver(t, tty) {
+  // Locate the actual terminal cells, including overlays positioned by CSI G.
+  function locate(token, last = false) {
+    for (const [i, raw] of screenRows(tty).entries()) {
+      let column = 1
+      for (const part of raw.replace(/\x1b\[[\d;]*m/g, '').split(/(\x1b\[\d+G)/)) {
+        if (part.startsWith('\x1b[')) column = Number(part.slice(2, -1))
+        else if (part.includes(token)) {
+          const x = column + width(part.slice(0, part.indexOf(token)))
+          return [last ? x + width(token) - 1 : x, i + 1]
+        }
+      }
+    }
+    assert.fail('找不到 ' + token + '\n' + screenRows(tty).map(plain).join('\n'))
+  }
+  const mouse = (code, [x, y], end = 'M') => '\x1b[<' + code + ';' + x + ';' + y + end
+  const begin = (from, to) => mouse(0, from) + mouse(32, to)
+  const release = point => mouse(0, point, 'm')
+  const expected = []
+  async function check(keys, text) {
+    tty.send(keys)
+    expected.push(text)
+    await t.waitFor(() => assert.equal(tty.copies().length, expected.length, `复制 ${JSON.stringify(text)}`), { interval: 15, timeout: 3000 })
+    assert.deepEqual(tty.copies(), expected)
+  }
+  const drag = (from, to, text) => check(begin(from, to) + release(to), text)
+  async function finish() {
+    tty.send('原')
+    await tty.wait('草原稿')
+    assert.ok(tty.screen().endsWith('\x1b[22;7H'))
+    tty.send('\x03')
+    await tty.quit()
+    assert.deepEqual(tty.copies(), expected)
+    assert.ok(!tty.screen().includes('\x1b]52;'))
+  }
+  return { locate, mouse, begin, release, check, drag, finish }
+}
+
+const mixed = [{ id: 1, role: 'user', text: '输入文字' }, { id: 2, role: 'assistant',
+  text: '# 标题\n```js\n  const n = 1\n```\n| 项目 | 值 |\n| --- | --- |\n| 中文 | 42 |\n尾行' }]
 for (const columns of [40, 80]) {
+  test('TUI-12 ' + columns + ' 列标题、命令、气泡、代码表格与跨区双向拖选', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns)
+    const { locate, drag, finish } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    await drag(locate('Neruko ·'), locate('件待决', true), 'Neruko · 0 件待决')
+    await drag(locate('/quit'), locate('/quit', true), '/quit')
+    tty.publish({ entries: mixed })
+    await tty.wait('尾行')
+    await drag(locate('输入文字', true), locate('输入文字'), '输入文字')
+    await drag(locate('Neruko:'), locate('尾行', true),
+      'Neruko: # 标题\n```js\n  const n = 1\n```\n项目 值\n中文 42\n尾行')
+    // Start on the second cell of 尾 and stop on the first cell of 稿.
+    const [x, y] = locate('尾行'), from = [x + 1, y], to = locate('稿')
+    await drag(from, to, '尾行\n草稿')
+    await drag(to, from, '尾行\n草稿')
+    await finish()
+  })
+
+  test('TUI-12 ' + columns + ' 列独立标题或框上标题、命令帮助和错误提示', { timeout: 20000 }, async t => {
+    const bubbles = columns === 40 ? { namePosition: 'above', heading: '助手标题' }
+      : { namePosition: 'border', neruko: 'rounded' }
+    const tty = await fixture(t, 'regions', columns, { bubbles })
+    const { locate, drag, finish } = selectionDriver(t, tty)
+    tty.send('/help\r')
+    await tty.wait('/discover')
+    await drag(locate('/discover'), locate('/discover', true), '/discover')
+    tty.send('/invalid\r')
+    await tty.wait('未知命令')
+    await drag(locate('未知命令'), locate('未知命令', true), '未知命令')
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    tty.publish({ entries: [{ id: 1, role: 'assistant', text: '标题下正文' }] })
+    await tty.wait('标题下正文')
+    const title = columns === 40 ? '助手标题' : '─ Neruko '
+    await drag(locate(title), locate('标题下正文', true), (columns === 40 ? title : 'Neruko') + '\n标题下正文')
+    await finish()
+  })
+
+  test('TUI-12 ' + columns + ' 列底栏、版本、Copy、Ctrl+X 和右上角通知', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns)
+    const { locate, mouse, release, check, drag, finish } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    await drag(locate('Ready'), locate('0 Agents', true), 'Ready · 0 Agents')
+    await tty.wait('Copied!')
+    assert.deepEqual(locate('Copied!'), [columns - 7, 1])
+    await drag(locate('Copied!'), locate('Copied!', true), 'Copied!')
+    if (columns === 80) {
+      const versions = 'Host aaaaaaa · TUI aaaaaaa'
+      await drag(locate(versions), locate(versions, true), versions)
+    } else assert.doesNotMatch(plain(screenRows(tty).at(-1)), /Host|TUI/)
+    await drag(locate('草稿'), locate('草稿', true), '草稿')
+    await check('\x18', '草稿')
+    const button = locate('Copy ]')
+    await check(mouse(0, button) + release(button), '草稿')
+    await drag(button, locate('Copy', true), 'Copy')
+    await drag(locate('Ctrl+X'), locate('Ctrl+X', true), 'Ctrl+X')
+    tty.send(release(button) + mouse(0, [3, 22]) + release([3, 22]))
+    await finish()
+  })
+
+  test('TUI-12 ' + columns + ' 列流式刷新保留未变前缀，替换选区取消复制，临时通知可选', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns)
+    const { locate, begin, release, check, drag, finish } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    const stream = async partial => {
+      tty.publish({ running: true, partial })
+      await tty.wait(partial)
+    }
+    await stream('流式一')
+    await drag(locate('正在回答'), locate('正在回答', true), '正在回答')
+    const from = locate('流式'), to = locate('流式', true)
+    tty.send(begin(from, to))
+    await t.waitFor(() => assert.match(screenRows(tty)[to[1] - 1], /\x1b\[7m流式\x1b\[27m/))
+    await stream('流式一追加')
+    await check(release(to), '流式')
+    // Wait for a new highlight before replacing the selected text over IPC.
+    tty.send(begin(from, locate('流式一', true)))
+    await t.waitFor(() => assert.match(screenRows(tty)[to[1] - 1], /\x1b\[7m流式一\x1b\[27m/))
+    await stream('替换内容')
+    tty.send(release(locate('替换内', true)))
+    tty.notify({ id: 1, reportId: 5, project: 'demo', taskId: 'T-1', status: 'completed', summary: '临时通知' })
+    await tty.wait('临时通知')
+    await drag(locate('临时通知'), locate('临时通知', true), '临时通知')
+    tty.finish()
+    await tty.wait('Ready', () => plain(screenRows(tty).at(-1)))
+    await finish()
+  })
+
+  test('TUI-12 ' + columns + ' 列确认弹窗只选本层，拖过按钮不提交', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns)
+    const { locate, begin, release, check, drag, finish } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    tty.publish({ entries: mixed })
+    await tty.wait('尾行')
+    tty.offer()
+    await tty.wait('操作确认')
+    const draft = locate('草稿')
+    tty.send(begin(draft, locate('草稿', true)) + release(locate('草稿', true)))
+    await drag(locate('操作确认'), locate('操作确认', true), '操作确认')
+    await drag(locate('请确认'), locate('请确认', true), '请确认')
+    await drag(locate('[ 确认 Enter ]'), locate('[ 取消 Esc ]', true), '确认 Enter 取消 Esc')
+    await check('\x18', '确认 Enter 取消 Esc')
+    assert.ok(locate('操作确认'))
+    tty.send('\x03')
+    await tty.wait('Ctrl+G', () => screenRows(tty).map(plain).join('\n'))
+    await finish()
+  })
+
   test('TUI-09 ' + columns + ' 列 PTY 聊天和草稿拖选后右上角闪现一秒，原位恢复', { timeout: 15000 }, async t => {
     const tty = await fixture(t, 'copy', columns)
     tty.send('草稿\x1b[D')
     await tty.wait('> 草稿')
-    function rows() {
-      const lines = []
-      for (const [, row, line] of tty.screen().matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g))
-        lines[Number(row) - 1] = line
-      return lines
-    }
+    const rows = () => screenRows(tty)
     const chat = rows().findIndex(line => plain(line).includes('历史80')) + 1
     assert.ok(chat > 1)
     const flash = '\x1b[' + (columns - 8) + 'G\x1b[7m Copied! \x1b[27m'
@@ -158,7 +319,7 @@ for (const columns of [40, 80]) {
       assert.equal(during.length, 24)
       assert.deepEqual(during.slice(1, 17).map(plain), before.slice(1, 17).map(plain))
       assert.equal(plain(during[21]), plain(before[21]))
-      assert.equal(tty.copies(), row === chat ? '历史80\n' : '历史80\n草稿\n')
+      assert.deepEqual(tty.copies(), row === chat ? ['历史80'] : ['历史80', '草稿'])
       await delay(750)
       assert.equal(rows()[0], first + flash)
       await t.waitFor(() => assert.equal(rows()[0], first), { interval: 20, timeout: 750 })

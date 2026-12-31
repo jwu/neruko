@@ -57,10 +57,10 @@ function wrapCell(text, size) {
 function align(text, size, marker) {
   const space = size - width(text)
   const left = !marker.endsWith(':') ? 0 : marker.startsWith(':') ? Math.floor(space / 2) : space
-  return ' '.repeat(left) + text + ' '.repeat(space - left)
+  return { padding: left, line: ' '.repeat(left) + text + ' '.repeat(space - left) }
 }
 
-export function tableAt(lines, index, columns) {
+export function tableAt(lines, index, columns, content) {
   const markers = cells(lines[index + 1])
   if (!markers?.length || !markers.every(cell => /^:?-+:?$/.test(cell))) return
   const available = columns - 3 * (markers.length - 1)
@@ -82,9 +82,21 @@ export function tableAt(lines, index, columns) {
     if (parts.includes(undefined)) break
     const height = Math.max(...parts.map(part => part.length))
     for (let row = 0; row < height; row++) {
-      rows.push(parts.map((part, i) => align(part[row] ?? '', sizes[i], markers[i])).join(' │ '))
+      let left = 0
+      const cells = []
+      rows.push(parts.map((part, i) => {
+        const value = part[row] ?? ''
+        const { padding, line } = align(value, sizes[i], markers[i])
+        if (value) cells.push({ left: left + padding, text: value })
+        left += sizes[i] + 3
+        return line
+      }).join(' │ '))
+      content?.push(cells)
     }
-    if (record === header) rows.push(sizes.map(size => '─'.repeat(size)).join('─┼─'))
+    if (record === header) {
+      rows.push(sizes.map(size => '─'.repeat(size)).join('─┼─'))
+      content?.push([])
+    }
     end++
   }
   if (rows.length) return { end, rows }

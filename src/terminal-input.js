@@ -42,7 +42,7 @@ function mouseEvent(code, steps) {
 
 // Readline also listens for keypress. Consume modal keys before it can edit
 // the draft, submit a line, or raise SIGINT. Paste markers may span chunks.
-export function guardDecisionKeys(rl, decision, draftBreak) {
+export function guardDecisionKeys(rl, decision, draftBreak, copy) {
   const handle = decision.key
   let pasting = false
   function guard(text, key) {
@@ -54,6 +54,8 @@ export function guardDecisionKeys(rl, decision, draftBreak) {
         if (sequence === '\r' || sequence === '\n') rl.write(draftBreak)
         else if (text && !/[\x00-\x1f\x7f-\x9f]/.test(text)) return
       }
+    } else if ((sequence === '\x18' || sequence === '\x1b[120;5u') && decision.active && copy?.()) {
+      // Do not deliver a copy chord to the decision or readline.
     } else if (!handle(sequence)) return
     Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
   }

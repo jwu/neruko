@@ -11,6 +11,7 @@
 | 技能、角色、文档 | `just check-index` | [书写规范](../specs/authoring.md)中的标题、链接和步骤格式通过检查。技能发现须在新 Pi 中另验 |
 | 对话、模型工具、CLI | `node --test tests/neruko.test.js` | 重开保留上下文，跨目录启动仍定位仓根，简报不夹带普通回报 |
 | 对话订阅与恢复 | `node --test tests/conversation.test.js` | [可见历史窗口](../specs/conversation.md#提交与观察)、排队、去重、中止和工具输出隔离符合预期 |
+| 全屏拖选复制 | [隔离复验](terminal-selection.md) | 对照反显和复制内容，检查弹窗遮挡、剪贴板回执与原有键鼠操作 |
 | 交互终端 | `node --test tests/terminal.test.js tests/terminal-screen.test.js` | 全屏模式检查左右布局、固定输入行、缩放、草稿和退出恢复。逐行模式按窗口去重，显示排队与待决变化，同一次失败只提示一次。断线后检查[离线编辑和重连](../specs/terminal.md#断线恢复)，退出不触发共享中止 |
 | 操作确认 | `node --test tests/{actions,operations,terminal-decision,neruko}.test.js` | 验证模型只能提议，取消无副作用，多端同时批准仅执行一次，地址变化拒绝投递，断线不重放。全屏核对长消息、草稿与粘贴 |
 | 跨环境通信 | `node --test tests/agent-*.test.js tests/pi-link.test.js tests/projects.test.js tests/neruko.test.js` | 用临时数据、虚构项目和模拟模型验证只读查询、无 Herdr 直连、改绑、断线不重发和显式回报 |

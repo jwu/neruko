@@ -16,10 +16,11 @@ const send = { ...target, kind: 'send', id: 'b', text: '请复核弹窗。\n保�
 const confirm = '[ 确认 Enter ]', cancel = '[ 取消 Esc ]'
 
 async function popup(t, row, columns, colors = themes['one-dark']) {
-  const rows = []
+  const rows = [], copies = []
   const output = Object.assign(new EventEmitter(), {
-    columns, rows: 24,
+    columns, rows: 24, isTTY: true,
     write(frame) {
+      for (const match of frame.matchAll(/\x1b\]52;c;([^\x07]+)\x07/g)) copies.push(Buffer.from(match[1], 'base64').toString())
       // Keep unchanged chat rows and the SGR sequences on each replaced row.
       for (const [, index, line] of frame.matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g)) {
         rows[index - 1] = line
@@ -78,8 +79,57 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   }
   assert.equal(actions.decide.mock.callCount(), 0)
   assert.equal(rl.line, '继续核对')
-  return { text, raw, input, rows, actions }
+  return { text, raw, input, rows, actions, output, copies }
 }
+
+test('TUI-12 矮屏保留弹窗标题和页码，翻页后丢弃旧页选择', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const { input, output, rows, copies, actions } = await popup(t, { ...send, text: '长文。\n'.repeat(30) }, 40)
+  output.rows = 14
+  output.emit('resize')
+  await setImmediate()
+  assert.match(plain(rows[0]), /操作确认 1\//)
+  const mouse = (type, x) => input.emit('scroll', { type, x, y: 1 })
+  mouse('press', 6)
+  mouse('release', 13)
+  await setImmediate()
+  await setImmediate()
+  assert.deepEqual(copies, ['操作确认'])
+  assert.doesNotMatch(plain(rows[0]), /OSC 52/)
+  mouse('press', 6)
+  mouse('drag', 13)
+  input.write('\x1b[6~')
+  await setImmediate()
+  mouse('release', 13)
+  input.write('\x18')
+  await setImmediate()
+  assert.match(plain(rows[0]), /操作确认 2\//)
+  assert.deepEqual(copies, ['操作确认'])
+  input.write('\x03')
+  await setImmediate()
+  input.write('\x1b[D\x1b[D\x07')
+  for (const height of [1, 2]) {
+    output.rows = height
+    output.emit('resize')
+    await setImmediate()
+    assert.equal(plain(rows[0]), '请放大窗口')
+    mouse('press', 1)
+    mouse('release', 10)
+    await setImmediate()
+    assert.equal(copies.at(-1), '请放大窗口')
+  }
+  Object.assign(output, { rows: 12, columns: 1 })
+  output.emit('resize')
+  await setImmediate()
+  const before = copies.length
+  for (const [start, end] of [[2, 10], [10, 2]]) {
+    input.emit('scroll', { type: 'press', x: 1, y: start })
+    input.emit('scroll', { type: 'release', x: 1, y: end })
+    await setImmediate()
+  }
+  assert.equal(copies.length, before)
+  assert.equal(actions.decide.mock.callCount(), 0)
+})
 
 for (const [row, reason, impact] of [
   [adopt, '更换绑定', '后续任务将交给新会话'],

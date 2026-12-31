@@ -25,12 +25,16 @@ function details(row, columns, wrap) {
   else if (old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
     `原位置  ${safe(old.machine)} · ${safe(old.cwd)}`, '替换原绑定后，消息将发往新目标。')
   else lines.push('此前未登记，确认后将绑定此会话。')
-  const body = wrap(lines.join('\n'), columns)
+  const body = []
+  function append(text, prefix = '') {
+    wrap(text, columns - width(prefix)).forEach((part, i) => {
+      body.push({ text: prefix + part, parts: [{ left: width(prefix), text: part, continuation: i > 0 }] })
+    })
+  }
+  for (const line of lines) append(line)
   if (send) {
-    body.push('')
-    for (const line of (row.text ?? '').split('\n')) {
-      for (const part of wrap(safe(line), columns - 2)) body.push('│ ' + part)
-    }
+    body.push({ text: '', parts: [] })
+    for (const line of (row.text ?? '').split('\n')) append(safe(line), '│ ')
   }
   return body
 }
@@ -158,7 +162,7 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     return true
   }
 
-  function overlay(lines, columns, room) {
+  function overlay(lines, columns, room, content = []) {
     closing = false
     if (!current) return
     shown = undefined
@@ -174,6 +178,7 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     const size = maximum - footer.length - 2
     if (inner < width(confirmLabel) || size < 1) {
       lines[0] = fit('请放大窗口', columns)
+      content[0] = [{ left: 0, text: lines[0] }]
       return
     }
     if (!body || bodyWidth !== inner) {
@@ -192,29 +197,38 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     const column = Math.floor((columns - frame) / 2)
     const edge = border('│')
     const popup = [border('╭─' + label + '─'.repeat(frame - width(label) - 3) + '╮')]
-    function line(text, center = false) {
+    const fragments = [[{ left: 3, text: label.trim() }]]
+    function line(text, parts = [], center = false) {
       const space = frame - 2 - width(text)
       const left = center ? Math.floor(space / 2) : inset
+      fragments.push(parts.map(part => ({ ...part, left: left + 1 + part.left })))
       popup.push(edge + ' '.repeat(left) + text + ' '.repeat(space - left) + edge)
     }
     const visible = body.slice(page * size, (page + 1) * size)
-    for (const text of visible) line(text)
+    for (const { text, parts } of visible) line(text, parts)
     const height = Math.min(size, body.length + 1)
     for (let i = visible.length; i < height; i++) line('')
-    for (const text of footer) line(text, true)
+    const controls = [confirmLabel, cancelLabel].map(text => ({ left: 2, text: text.slice(2, -2) }))
+    if (!stack) controls[1].left += width(confirmLabel) + 3
+    footer.forEach((text, i) => line(text, stack ? [controls[i]] : controls, true))
     popup.push(border('╰' + '─'.repeat(frame - 2) + '╯'))
     const top = Math.floor((room - popup.length) / 2)
     // Keep the original row, including its colors, wide characters and scrollbar.
     // Absolute column addressing overpaints only the rectangle inside the frame.
     for (const [i, text] of popup.entries()) {
       const base = lines[top + i]
-      lines[top + i] = (base ? base + `\x1b[${column + 1}G` : ' '.repeat(column)) + text
+      const prefix = base ? base + `\x1b[${column + 1}G` : ' '.repeat(column)
+      lines[top + i] = prefix + text
+      content[top + i] = fragments[i]?.map(part => ({
+        ...part, left: column + part.left, base: prefix.length, origin: column,
+      }))
     }
     if (!offline && !busy) shown = page
   }
 
   return {
     key, overlay, turn,
+    get layer() { return current && `${current.id}:${page}` },
     get sending() { return Boolean(submitting.size) || rows.some(row => row.kind === 'send' && row.status === 'running') },
     get warning() { return current ? '' : warnings.values().next().value?.message },
     get retry() { return current ? undefined : warnings.values().next().value?.retry },

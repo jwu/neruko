@@ -11,6 +11,7 @@
 | 记录设计决策、随实现更新开发文档 | [设计文档与开发文档](specs/authoring.md#设计文档与开发文档) | [从需求到交付](workflows/change.md)、[验证](workflows/verify.md) |
 | 设计新功能、配置项与扩展方式 | [核心原则](ROADMAP.md#核心原则)、[配置与扩展](specs/layout.md#配置与扩展) | [从需求到交付](workflows/change.md) |
 | 调整 Neruko、Host 与执行端职责 | [职责审计](specs/host-audit.md)、[ADR-001](specs/adr-001.md) | [分阶段迁移](workflows/host-migration.md) |
+| 修改全屏终端拖选复制 | [可见文字与选区](specs/terminal.md#可见文字与选区) | [复验拖选复制](workflows/terminal-selection.md) |
 | 设计 TUI、App、WebUI 与核心接口 | [多端分层](specs/layout.md#多端分层) | [验证](workflows/verify.md) |
 | 新增模块、调整目录或入口 | [代码布局](specs/layout.md) | [验证](workflows/verify.md) |
 | 跟踪 GitHub Issue、看板和里程碑 | [研发跟踪](specs/github.md) | [分流与验收](workflows/github.md) |

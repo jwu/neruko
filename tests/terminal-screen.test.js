@@ -135,7 +135,7 @@ test('TUI-03/04 Markdown 软换行、跨样式复制、单击清除和禁用鼠�
   await term.screen()
   term.input.write('\x1b[120;5u')
   await term.screen()
-  assert.deepEqual(copies(term), Array(2).fill('中文' + '字'.repeat(11)))
+  assert.deepEqual(copies(term), Array(2).fill('Neruko: 中文' + '字'.repeat(11)))
   drag(term, 1, y, 1, y)
   assert.doesNotMatch((await term.screen()).at(-2), /Copy/)
   const off = await terminal(t, [], {}, { mouse: false })
@@ -143,6 +143,76 @@ test('TUI-03/04 Markdown 软换行、跨样式复制、单击清除和禁用鼠�
   await off.screen()
   drag(off, 3, 22, 6, 22)
   assert.doesNotMatch((await off.screen()).at(-2), /Copy/)
+})
+
+for (const columns of [40, 80]) {
+  test('TUI-12 ' + columns + ' 列预览、可见工具文字、失败提示与底栏，缩放不复用旧落点', async t => {
+    t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+    const entries = [{ id: 1, role: 'assistant', text: '工具 read → │ ──\n[文档](demo)' }]
+    const term = await terminal(t, entries, {}, { preview: 'test', highlight: true }, undefined, { failed: true })
+    term.output.columns = columns
+    term.output.emit('resize')
+    term.input.write('保密前缀' + '中'.repeat(columns))
+    const rows = await term.screen()
+    const at = token => {
+      const row = rows.findIndex(line => line.includes(token))
+      assert.ok(row >= 0)
+      return [width(rows[row].split(token)[0]) + 1, row + 1]
+    }
+    const expected = []
+    for (const token of ['工具 read → │ ──', '[文档](demo)', '本次回答失败。', 'PREVIEW test', 'Failed']) {
+      const [x, y] = at(token)
+      drag(term, x, y, x + width(token) - 1, y)
+      await term.screen()
+      expected.push(token)
+      assert.deepEqual(copies(term), expected)
+    }
+    drag(term, 1, 22, columns, 22)
+    await term.screen()
+    expected.push(rows[21].slice(2))
+    assert.deepEqual(copies(term), expected)
+    assert.ok(!copies(term).at(-1).includes('保密'))
+    term.input.write('\x1b[<0;3;22M\x1b[<32;6;22M')
+    term.output.columns--
+    term.output.emit('resize')
+    await term.screen()
+    term.input.write('\x1b[<0;6;22m')
+    await term.screen()
+    assert.deepEqual(copies(term), expected)
+    assert.deepEqual(term.calls, [])
+  })
+}
+
+test('TUI-11 按下 Copy 后流式替换，即使直到松开才收到移动也不复制新内容', async t => {
+  t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+  const term = await terminal(t, [], {}, {}, undefined, { running: true, partial: 'OLD' })
+  term.input.write('DRAFT')
+  for (const [before, after, motion] of [['OLD', 'NEW', false], ['NEW', 'END', true]]) {
+    const y = (await term.screen()).findIndex(line => line.includes(before)) + 1
+    assert.ok(y > 0)
+    drag(term, 3, 22, 7, 22)
+    await term.screen()
+    term.input.write('\x1b[<0;3;23M')
+    term.conversation.push({ entries: [], running: true, partial: after })
+    await term.screen()
+    if (motion) term.input.write('\x1b[<32;9;' + y + 'M')
+    term.input.write('\x1b[<0;9;' + y + 'm')
+    await term.screen()
+  }
+  assert.deepEqual(copies(term), ['DRAFT', 'DRAFT'])
+  assert.deepEqual(term.calls, [])
+})
+
+test('TUI-10 表格续行空格与对齐填充分别定位', () => {
+  for (const marker of ['-', ':-:', '-:']) {
+    const content = []
+    const lines = message('assistant', '|A|B|\n|' + marker + '|-|\n|123456 abcde|1234567|', 14, (_, text) => text, {}, false, content)
+    const row = lines.findIndex(line => line.includes('abcde'))
+    assert.ok(row >= 0)
+    const cell = content[row][0]
+    assert.equal(cell.text, ' abcde')
+    assert.equal(cell.left, lines[row].indexOf(' abcde'))
+  }
 })
 
 test('TUI-07 拖动时不复制，松开采用最后落点，单击、空白、孤立释放均忽略', async t => {
@@ -153,6 +223,8 @@ test('TUI-07 拖动时不复制，松开采用最后落点，单击、空白、�
   term.input.write('\x1b[<0;3;22M\x1b[<0;3;22m')
   drag(term, 7, 22, 8, 22)
   drag(term, 50, 22, 60, 22)
+  drag(term, 1, 1, 999, 999)
+  drag(term, 0, 22, 6, 22)
   term.input.write('\x1b[<0;3;22M\x1b[<32;4;22M')
   await term.screen()
   assert.deepEqual(copies(term), [])
@@ -272,6 +344,7 @@ for (const columns of [40, 80]) {
   })
 
   test('FOOT-04 ' + columns + ' 列实际 /send 失败可恢复，成功不留回执、历史或占位行', async t => {
+    t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
     const paint = painter(themes['one-dark'], 24)
     const first = Promise.withResolvers()
     const calls = []
@@ -293,6 +366,11 @@ for (const columns of [40, 80]) {
     assert.match(failed.at(-4), columns === 40 ? /失败 Ctrl\+R/ : /发送失败 Ctrl\+R/)
     assert.ok(term.rawRow(21).includes('\x1b[38;2;224;108;117m'))
     assert.match(failed.at(-1), /Failed/)
+    const retry = failed.at(-4)
+    const x = width(retry.slice(0, retry.indexOf('Ctrl+R'))) + 1
+    drag(term, x, 21, x + 5, 21)
+    await term.screen()
+    assert.deepEqual(copies(term), ['Ctrl+R'])
     term.input.write('\x12\r')
     assert.equal((await term.screen()).at(-3), '> /send demo 测试')
     assert.equal(calls.length, 1)

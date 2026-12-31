@@ -40,7 +40,8 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   assert.ok(before.includes('Neruko: 已找到项目。'))
   assert.equal(before.at(-3), '> 继续核对')
   assert.equal(before.at(-1), '● Ready')
-  assert.equal(rows.at(-1), painter(colors, 24)('muted', '● Ready'))
+  const paint = painter(colors, 24)
+  assert.equal(rows.at(-1), paint('added', '●') + paint('muted', ' Ready'))
   actions.update([row])
   await setImmediate()
   const lines = rows.map((line, i) => {

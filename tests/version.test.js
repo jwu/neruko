@@ -89,6 +89,11 @@ test('version report and footer follow Host, running TUI and deployed release in
   assert.deepEqual(calls, ['version'])
   assert.deepEqual(status.value, { host: a, tui: a, deployed: a, update: null })
   assert.equal(plain(status.footer(50, paint)), ' Host aaaaaaa · TUI aaaaaaa')
+  for (const colors of [themes['one-dark'], { muted: 'blue', fg: 'green' }, themes.mono]) {
+    const style = painter(colors, 24)
+    assert.equal(status.footer(50, style), style('muted', ' Host ') + style('fg', 'aaaaaaa') +
+      style('muted', ' · TUI ') + style('fg', 'aaaaaaa'))
+  }
   activate(dir(b))
   session.current = { call: async () => ({ commit: b }) }
   assert.equal(status.value.host, null)

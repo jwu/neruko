@@ -82,7 +82,12 @@ export function versionStatus(client) {
       const arrow = update && available >= 2 ? ' ' + paint('update', '↑') : ''
       const room = available - width(arrow)
       const label = labels.find(text => width(text) <= room)
-      return (label ? paint('muted', label) : '') + arrow
+      if (!label) return arrow
+      if (!label.startsWith(versions)) return paint('muted', label) + arrow
+      const suffix = label.slice(versions.length)
+      return paint('muted', ' Host ') + paint('fg', short(host)) +
+        paint('muted', ' · TUI ') + paint('fg', short(tui)) +
+        (suffix ? paint('muted', suffix) : '') + arrow
     },
   }
 }

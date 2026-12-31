@@ -44,7 +44,10 @@ function fixture(t) {
   }
   return {
     begin, sent, execute, link, registry: box.registry, address: first.address, alternate: second.address,
-    propose: (input, turn) => actions.model.propose(input, turn),
+    propose: (input, turn) => actions.model.propose(input, turn, undefined,
+      ['搞吧', '是的'].includes(turn?.text) ? { intent: 'accept', review: async () => ({
+        decision: 'execute', project: 'demo', goal: turn.previous.at(-2)?.text.slice(-2), scope: 'request', quotes: [],
+      }) } : undefined),
     abort: () => actions.abort(),
     decide: (id, approve) => actions.decide({ id, approve }),
     list: taskId => actions.model.list(taskId),
@@ -65,6 +68,7 @@ test('明确派发与紧邻确认只发送用户原文，同轮并发和重复�
   assert.equal(row.purpose, 'dispatch')
   assert.match(row.result, /receipt-1/)
   assert.deepEqual(list(row.taskId), [row])
+  begin('检查排序异常', [])
   const previous = [{ id: 2, role: 'user', text: '检查排序异常' }, { id: 3, role: 'assistant', text: '要我把这个交给 demo 做吗？' }]
   const next = await propose(send, begin('搞吧', previous))
   assert.equal(next.status, 'done')

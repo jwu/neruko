@@ -19,23 +19,32 @@ function fitLine(text, columns) {
   return line
 }
 
-function footer(view, pending, submitted, columns, paint, versions) {
-  const status = view.offline ? '离线，正在重连' : view.failed ? 'Failed' : view.running || submitted ? 'Running' : 'Ready'
-  const items = [`● ${status}`]
-  if (!view.offline && view.agentCount !== undefined) {
-    items.push(`${view.agentCount} Agent${view.agentCount === 1 ? '' : 's'}`)
+function footer(view, pending, submitted, sending, columns, paint, versions) {
+  const error = view.offline || view.failed
+  const [status, dot] = view.offline ? ['离线，正在重连', 'statusError']
+    : view.failed ? ['Failed', 'statusError']
+    : sending || view.partial ? ['Working', 'operator']
+    : view.running || submitted ? ['Thinking', 'keyword'] : ['Ready', 'added']
+  const items = []
+  if (!view.offline && view.agentCount !== undefined)
+    items.push([view.agentCount + (view.agentCount === 1 ? ' Agent' : ' Agents'), 'muted'])
+  if (view.queued) items.push([`排队 ${view.queued}`, 'statusWarning'])
+  if (pending) items.push([`待决 ${pending}`, 'statusWarning'])
+
+  // Measure plain segments before applying SGR. Only the status may be clipped.
+  let label = ' ' + status, separator = ' · '
+  const size = () => 1 + width(label) + items.reduce((n, [text]) => n + width(separator + text), 0)
+  if (size() > columns) {
+    separator = ' '
+    if (view.offline) label = ' 离线'
+    while (items.length && size() > columns) items.pop()
+    label = fitLine(label, columns - 1)
   }
-  if (view.queued) items.push(`排队 ${view.queued}`)
-  if (pending) items.push(`待决 ${pending}`)
-  let left = items.join(' · ')
-  if (width(left) > columns) {
-    if (view.offline) items[0] = '● 离线'
-    while (items.length > 1 && width(items.join(' ')) > columns) items.pop()
-    left = fitLine(items.join(' '), columns)
-  }
-  const room = columns - width(left)
+  let left = paint(dot, '●') + paint(error ? 'statusError' : 'muted', label)
+  for (const [text, color] of items) left += paint('muted', separator) + paint(color, text)
+  const room = columns - size()
   const right = versions?.footer(room, paint) ?? ''
-  return paint('muted', left) + (right ? ' '.repeat(room - width(right)) + right : '')
+  return left + (right ? ' '.repeat(room - width(right)) + right : '')
 }
 
 function wrap(text, columns) {
@@ -268,7 +277,39 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let loading = false, loadFailed = false, nearTop = false, unread = false
   let replyRow = 0, lift, step = 0, submitted = false
 
-  let briefs
+  let briefs, deliveryError, sending = false, restoringDraft = false
+  // A retry only stages editable text. It must be visible before Enter can send it.
+  function retryKey(_, key) {
+    if (decision?.busy || rl.input.isPasting?.() || rl.input.restoring) return
+    const sequence = key.sequence
+    if (restoringDraft && ['\r', '\n', '\x1b[13u'].includes(sequence)) {
+      Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
+      return
+    }
+    if (sequence !== '\x12' && sequence !== '\x1b[114;5u') return
+    const row = decision?.retry
+    const line = decision?.warning ? row && `/send ${row.project} ${row.text}` : deliveryError?.line
+    if (!line) return
+    Object.assign(key, { name: 'escape', sequence: '', ctrl: false, meta: false })
+    if (rl.line || view.offline || sending || decision?.sending) return
+    rl.line = clean(line).replaceAll('\n', draftBreak)
+    rl.cursor = rl.line.length
+    restoringDraft = true
+    if (row) decision.retried(row.id)
+    else deliveryError = undefined
+    refresh()
+  }
+  if (options.activity) options.activity.delivery = (active, line, error) => {
+    sending = active
+    if (error) {
+      submitted = false
+      land()
+      deliveryError = error.code === 'outcome_unknown'
+        ? { message: '结果未知，先核对，勿重复发送' }
+        : { message: '发送失败 Ctrl+R 恢复', line }
+    } else if (!active && deliveryError?.line === line) deliveryError = undefined
+    refresh()
+  }
   const positions = new Map()
   function notice(text, schedule = true) {
     if (closed) return
@@ -456,7 +497,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const pagination = nearTop && (loading ? '正在加载历史' : loadFailed ? '读取失败，上翻重试'
       : !start && view.before === null && '已到开头')
     const recovery = !view.offline && (held || restore ? '正在恢复阅读位置' : missing && '原记录不可用')
-    const items = [decision?.warning, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !view.offline && !recovery && pagination,
+    const inFlight = !view.offline && (sending || decision?.sending)
+    const failure = decision?.warning || (!decision?.active && deliveryError?.message)
+    const hint = failure || (inFlight && !decision?.active && '发送中…')
+    const items = [hint, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !view.offline && !recovery && pagination,
       !missing && !held && !following && 'Ctrl+End ↓', decision?.receipt].filter(Boolean)
     let rule = items.length ? ` ${items.join(' · ')} ` : ''
     let left = '', image = '', ruleSpace = columns
@@ -493,11 +537,17 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const separator = banner ? ' ' : ' · '
       while (items.length > 1 && width(items.join(separator)) > ruleSpace) items.pop()
       rule = items.join(separator)
-      if (width(rule) > ruleSpace) rule = fitLine(!recovery && loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
+      if (width(rule) > ruleSpace) {
+        const retry = failure && failure.match(/Ctrl\+[RG]/)?.[0]
+        if (retry && ruleSpace < width('发送失败 Ctrl+R')) rule = ruleSpace >= 11 ? '失败 ' + retry : retry
+        else if (!failure && !recovery && loadFailed && pagination) rule = '上翻重试'
+        rule = fitLine(rule, ruleSpace)
+      }
     }
     if (height > input.lines.length + 2) {
       const available = columns - width(left) - width(rule)
-      lines.push(left + paint('info', '─'.repeat(available)) + paint('warning', rule))
+      const role = failure ? 'statusError' : hint ? 'muted' : 'warning'
+      lines.push(left + paint('info', '─'.repeat(available)) + paint(role, rule))
     }
     // A stacked popup needs five rows. On very short screens lend it the
     // lower rule, keeping both the draft and the footer outside the overlay.
@@ -508,8 +558,13 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     decision?.overlay(lines, columns, room)
     lines.push(...input.lines.slice(1))
     if (height >= 3 && !borrowRule) lines.push(paint('info', '─'.repeat(columns)))
-    if (height >= 2) lines.push(footer(view, pending, submitted, columns, paint, versions))
+    if (height >= 2) {
+      const failedSend = decision?.warning ? decision.retry : deliveryError?.line
+      const state = failedSend && !inFlight && !view.running ? { ...view, failed: true } : view
+      lines.push(footer(state, pending, submitted, inFlight, columns, paint, versions))
+    }
     render(lines, image, cursorRow, input.cursor + 1)
+    restoringDraft = false
     if (showBriefs) {
       const visible = [...briefs.lines.keys()].filter(id => positions.get(id) >= start && positions.get(id) < start + room)
       if (visible.length) {
@@ -621,6 +676,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const remove = picture.remove()
     if (remove) output.write(remove)
     rl.off('line', submit)
+    rl.input.off('keypress', retryKey)
     rl.input.off('keypress', keypress)
     rl.input.off('scroll', navigate)
     output.off('resize', resize)
@@ -642,6 +698,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     rl.input.once('graphics', enableGraphics)
     output.write(graphicsQuery)
   }
+  rl.input.prependListener('keypress', retryKey)
   if (decision) {
     output.write('\x1b[?2004h')
     guardDecisionKeys(rl, decision, draftBreak)
@@ -725,7 +782,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       const { host, update: target } = versions.value
       if (!target || target !== host || target === update.blocked || closed || rl.closed ||
           loading || held || restore || submitted || view.offline || view.running || view.partial || view.queued ||
-          options.activity.busy || decision?.busy || rl.input.isPasting?.() || performance.now() - idleSince < 2000) return
+          options.activity.busy || deliveryError?.line || decision?.busy || rl.input.isPasting?.() || performance.now() - idleSince < 2000) return
       const state = { draft: rl.line, cursor: rl.cursor, anchor: scroll.snapshot(), notices }
       switching = update.request(target, state)
       if (switching) rl.close()

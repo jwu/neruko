@@ -1,3 +1,6 @@
+import { checkedScope, guardContext, missingChoice, missingTarget, noAction } from './semantic-scope.ts'
+import type { Refusal } from './semantic-scope.ts'
+import type { Assessment, ReviewContext, Verdict } from './intent-review.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { confirmationIntent, isStop, safeContext } from './dispatch-intent.ts'
 import type { ActionInput, FollowUp, Snapshot, Submission } from './action-types.ts'
@@ -5,6 +8,7 @@ import type { ActionInput, FollowUp, Snapshot, Submission } from './action-types
 type Binding = { name: string; address: string; version: number }
 type Evidence = {
   text: string
+  review?: Promise<Verdict>
   visibleThrough: number | null
   previousRequest?: string
   bindings: Binding[]
@@ -19,6 +23,10 @@ export type Plan = {
   | { purpose: 'dispatch'; level: 'direct' | 'chat' | 'popup'; suggestion?: number; taskId?: never }
   | { purpose: FollowUp; level: 'direct'; taskId: string; suggestion?: never; initial: Snapshot }
 )
+
+function sharesTopic(source: string, text: string) {
+  return [...source.matchAll(/(?=([\p{L}\p{N}]{2}))/gu)].some(match => text.includes(match[1]))
+}
 
 function invalid(message: string): never { throw Object.assign(Error(message), { code: 'invalid_input' }) }
 const followUps = {
@@ -62,7 +70,8 @@ export function dispatchPolicy(db: DatabaseSync) {
       action IN (SELECT id FROM action_requests WHERE status='running')`).run().changes > 0
   }
 
-  function plan(input: ActionInput, turn?: Submission): Plan | { clarify: true } | undefined {
+  function plan(input: ActionInput, turn?: Submission, assessment?: Assessment, signal?: AbortSignal):
+      Plan | Refusal | undefined | Promise<Plan | Refusal> {
     const { project, followUp, taskId, text } = input
     const current = turn && turns.get(turn.requestId)
     const trusted = turn && current && current.text === turn.text && Number.isSafeInteger(turn.id)
@@ -103,34 +112,59 @@ export function dispatchPolicy(db: DatabaseSync) {
     const context = visible ? turn : { ...turn, previous: [] }
     const choice = confirmationIntent(context, project, text)
     if (choice && 'clarify' in choice) return { clarify: true }
-    if (input.kind !== 'send' || !choice) return
-    const plan: Plan = { current, turn, purpose: 'dispatch', text: choice.task, level: choice.level }
-    if (choice.level === 'direct') plan.suggestion = choice.suggestion
-    if (choice.level === 'chat' && choice.suggestion) {
-      plan.suggestion = choice.suggestion
-      const offer = [...turns.values()].find(item => item.offer?.entry === choice.source)?.offer
-      if (offer) {
-        if (offer.project !== project || offer.text !== choice.task) return { clarify: true }
-        plan.initial = offer.snapshot
-      } else {
-        // An assistant may have asked an exact question without using a tool.
-        // Require the user's own adjacent instruction and its original binding.
-        const prior = (evidence: Evidence) => evidence.previousRequest === undefined ? undefined : turns.get(evidence.previousRequest)
-        let previous = prior(current)
-        if (choice.resumed) {
-          if (!previous || previous.text !== context.previous?.at(-2)?.text || previous.visibleThrough !== choice.suggestion)
-            return { clarify: true }
-          previous = prior(previous)
-        }
-        const original = previous?.bindings.find(row => row.name === project)
-        const target = current.bindings.find(row => row.name === project)
-        if (!original || original.version !== target?.version || original.address !== target.address ||
-            previous?.text !== context.previous?.at(choice.resumed ? -4 : -2)?.text ||
-            (!choice.resumed && previous?.visibleThrough !== (context.previous?.at(-3)?.id ?? null)))
-          return { clarify: true }
-      }
+    if (input.kind !== 'send') return
+    if (choice) return { current, turn, purpose: 'dispatch', text: choice.task, level: choice.level }
+    if (assessment) {
+      if (assessment.intent === 'choice') return missingChoice
+      if (assessment.intent !== 'accept' || !visible || !text) return noAction
+      return review(current, turn, project, text, assessment, signal)
     }
-    return plan
+    // A reply cannot fall back to a model-authored popup when evidence is absent.
+    if ('intent' in input || !/(?:发消息|再发一次|讨论|让|交给|派给)/.test(turn.text) && turn.text.trim() !== text?.trim())
+      return noAction
+  }
+
+  async function review(current: Evidence, turn: Submission, project: string, body: string,
+      assessment: Assessment, signal?: AbortSignal): Promise<Plan | Refusal> {
+    const messages = turn.previous ?? []
+    const user = messages.at(-2), assistant = messages.at(-1)
+    if (user?.role !== 'user' || assistant?.role !== 'assistant' || !(user.id < assistant.id && assistant.id < turn.id))
+      return noAction
+    const target = current.bindings.find(row => row.name === project)
+    if (!target) return missingTarget
+    const offer = [...turns.values()].find(item => item.offer?.entry === user.id)
+    let sourceId = current.previousRequest
+    let source = sourceId && turns.get(sourceId)
+    let suggestion = assistant.id
+    let context: ReviewContext = { request: user.text, proposal: assistant.text, reply: turn.text }
+    if (offer?.offer) {
+      if (offer.text !== user.text || offer.offer.project !== project) return noAction
+      source = offer
+    } else {
+      if (!source || source.text !== user.text || source.visibleThrough !== (messages.at(-3)?.id ?? null)) return noAction
+      const first = messages.at(-4), proposal = messages.at(-3)
+      if (first?.role === 'user' && proposal?.role === 'assistant' &&
+          !sharesTopic(user.text, assistant.text) && sharesTopic(first.text, assistant.text)) {
+        sourceId = source.previousRequest
+        source = sourceId && turns.get(sourceId)
+        if (!source || source.text !== first.text || !(first.id < proposal.id && proposal.id < user.id)) return noAction
+        suggestion = proposal.id
+        context = { request: first.text, proposal: proposal.text, firstReply: user.text, handoff: assistant.text, reply: turn.text }
+      }
+      const original = source.bindings.find(row => row.name === project)
+      if (original?.version !== target.version || original.address !== target.address) return missingTarget
+      if (sourceId && db.prepare('SELECT 1 FROM proposal_links WHERE request=?').get(sourceId)) return noAction
+    }
+    const refused = guardContext(context, project, current.bindings.map(row => row.name))
+    if (refused) return refused
+    current.review ??= assessment.review(context, signal)
+    const verdict = await current.review
+    signal?.throwIfAborted()
+    if (turns.get(turn.requestId) !== current) return noAction
+    const scope = checkedScope(context, project, body, verdict)
+    if ('clarify' in scope) return scope
+    if (offer?.offer && offer.offer.text !== scope.task) return noAction
+    return { current, turn, purpose: 'dispatch', text: scope.task, level: 'chat', suggestion, initial: offer?.offer?.snapshot }
   }
 
   function verify(plan: Plan, snapshot: Snapshot) {

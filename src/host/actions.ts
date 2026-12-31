@@ -1,3 +1,4 @@
+import type { Assessment } from './intent-review.ts'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -80,12 +81,14 @@ export function openActions(dir: string, execute: Executor) {
     db.prepare('INSERT INTO proposal_links(request,action,suggestion) VALUES (?,?,?)')
       .run(turn.requestId, id, plan?.suggestion ?? null)
   }
-  function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal): Promise<ProposalResult>
+  function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit?: false, assessment?: Assessment): Promise<ProposalResult>
   function propose(input: ActionInput, turn: undefined, signal: undefined, explicit: true): Promise<ProposalResult | Receipt>
-  async function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit = false): Promise<ProposalResult | Receipt> {
+  async function propose(input: ActionInput, turn?: Submission, signal?: AbortSignal, explicit = false, assessment?: Assessment): Promise<ProposalResult | Receipt> {
     signal?.throwIfAborted()
-    const plan = policy.plan(input, turn)
-    if (plan && 'clarify' in plan) return { status: 'clarify', result: '请先问清要交给哪个项目、执行哪一项。没有发送或创建待确认操作。' }
+    const candidate = policy.plan(input, turn, assessment, signal)
+    const plan = candidate instanceof Promise ? await candidate : candidate
+    signal?.throwIfAborted()
+    if (plan && 'clarify' in plan) return { status: 'clarify', result: plan.result ?? '请先问清要交给哪个项目、执行哪一项。没有发送或创建待确认操作。' }
     const prior = existing(turn, plan)
     if (prior) return view(prior)
     const snapshot = await execute.prepare(plan ? { kind: 'send', project: input.project, text: plan.text } : input)
@@ -185,7 +188,7 @@ export function openActions(dir: string, execute: Executor) {
   }
   return {
     model: {
-      propose: (input: ActionInput, turn?: Submission, signal?: AbortSignal) => propose(input, turn, signal), list,
+      propose: (input: ActionInput, turn?: Submission, signal?: AbortSignal, assessment?: Assessment) => propose(input, turn, signal, false, assessment), list,
       begin(...args: Parameters<typeof policy.begin>) { if (policy.begin(...args)) publish() },
     }, decide,
     abort() { if (policy.abort()) publish() },

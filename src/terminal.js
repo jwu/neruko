@@ -22,14 +22,14 @@ const commands = new Map(Object.entries({
   pending: () => ({}),
 }))
 
-async function execute(client, command, args, interactive = false, print = console.log) {
+async function execute(client, command, args, interactive = false, print = console.log, quietSend = false) {
   if (interactive && ['send', 'adopt', 'register', 'start'].includes(command)) {
     const result = await client.call('terminalAction', { kind: command, ...commands.get(command)(...args) })
     if (result?.status === 'pending') {
       if (print === console.log) print('请在全屏终端按 Ctrl+G 核对并决定。')
       return
     }
-    if (result?.submissionId) return
+    if (result?.submissionId || (quietSend && result?.sent)) return
     return show(result, print)
   }
   if (commands.has(command)) return show(await client.call(command, commands.get(command)(...args)), print)
@@ -84,7 +84,15 @@ async function readLines(client, rl, print, versions, activity) {
     if (line === '/version') (print ?? console.log)(await versions.describe())
     else if (line && source) {
       const [command, ...args] = line.startsWith('/') ? line.slice(1).split(/\s+/) : ['ask', line]
-      try { await execute(source, command, args, true, print) } catch (error) { (print ?? console.error)(error.message) }
+      const delivery = (command === 'send' || command === 'ask') && activity?.delivery
+      if (delivery) delivery(true, line)
+      try {
+        await execute(source, command, args, true, print, Boolean(delivery))
+        if (delivery) delivery(false, line)
+      } catch (error) {
+        if (delivery) delivery(false, line, error)
+        else (print ?? console.error)(error.message)
+      }
     }
     if (activity) activity.busy = false
     if (!print && process.stdin.isTTY && !rl.closed) redrawPrompt(rl)

@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { setImmediate, setTimeout } from 'node:timers/promises'
 import width from 'string-width'
+import { terminalDecision } from '../src/terminal-decision.js'
 import { terminalSession } from '../src/terminal-session.js'
 import { screenInput } from '../src/terminal-input.js'
 import { chatScreen } from '../src/terminal-screen.js'
@@ -25,10 +26,10 @@ function screen(t, rows = [], subscription) {
   rl.on('line', line => chat.push(line))
   const conversation = { value: { entries: [] }, start(fn) { this.update = fn } }
   const actions = subscription ?? {
-    value: rows, start(fn) { this.update = fn },
+    value: rows, start(fn) { this.update = next => { this.value = next; fn(next) } },
     async decide(id, approve) {
       calls.push([id, approve])
-      return { ...rows.find(row => row.id === id), id, status: approve ? 'done' : 'cancelled', result: '回执' }
+      return { ...this.value.find(row => row.id === id), id, status: approve ? 'done' : 'cancelled', result: '回执' }
     },
   }
   chatScreen(rl, conversation, { value: [], start() {} }, (_, text) => text, () => '', {}, '', actions)
@@ -52,6 +53,119 @@ function screen(t, rows = [], subscription) {
   }
   return { source, rl, actions, show, calls, chat, output, conversation, frame: () => frame }
 }
+
+function decisions(value) {
+  const actions = { value, start(fn) { this.update = fn } }
+  const decision = terminalDecision(actions, () => {}, text => text.split('\n'), text => text, (_, text) => text)
+  return { actions, decision }
+}
+
+test('FOOT-04 首次和重连静默发送成功，执行中仅标忙，保留取消和绑定回执', () => {
+  const done = { ...send, status: 'done', result: '投递正文' }
+  const { actions, decision } = decisions([done])
+  assert.equal(decision.receipt, '')
+  assert.equal(decision.sending, false)
+  actions.update([{ ...send, id: 'c', status: 'running' }])
+  assert.equal(decision.sending, true)
+  assert.equal(decision.receipt, '')
+  actions.update([])
+  actions.update([{ ...done, id: 'c' }], true)
+  assert.equal(decision.sending, false)
+  assert.equal(decision.receipt, '')
+  actions.update([{ ...send, id: 'd', status: 'cancelled' }])
+  assert.match(decision.receipt, /已取消/)
+  actions.update([{ ...adopt, status: 'done', result: '绑定回执' }])
+  assert.match(decision.receipt, /绑定回执/)
+})
+
+test('FOOT-04 确认提交中标忙，提交失败仍需 Ctrl+G 核对，不提供恢复原文', async () => {
+  const { actions, decision } = decisions([send])
+  const submission = Promise.withResolvers()
+  actions.decide = () => submission.promise
+  decision.key(open)
+  decision.overlay(Array(24).fill(''), 80, 19)
+  decision.key('\r')
+  assert.equal(decision.sending, true)
+  submission.reject(Error())
+  await setImmediate()
+  assert.equal(decision.sending, false)
+  assert.match(decision.warning, /提交失败.*Ctrl\+G/)
+  assert.equal(decision.retry, undefined)
+  decision.key(open)
+  assert.equal(decision.active, true)
+})
+
+test('FOOT-04 仅明确失败的发送可恢复，已恢复或有后续成功的历史失败不再提示', () => {
+  const failed = { ...send, status: 'failed', project: '长项目'.repeat(20), result: '失败详情' }
+  const { actions, decision } = decisions([failed])
+  assert.equal(decision.retry, failed)
+  assert.match(decision.warning, /^发送失败.*Ctrl\+R/)
+  assert.ok(width(decision.warning.split(' · ')[0]) <= 40)
+  decision.retried('other')
+  assert.equal(decision.retry, failed)
+  decision.retried(failed.id)
+  actions.update([])
+  actions.update([failed], true)
+  assert.equal(decision.retry, undefined)
+  assert.ok(!decision.warning && !decision.receipt)
+  const again = { ...failed, id: 'c' }, done = { ...send, id: 'd', status: 'done' }
+  actions.update([failed, again])
+  assert.equal(decision.retry, again)
+  actions.update([failed, again, done])
+  assert.ok(!decision.warning && !decision.retry && !decision.receipt)
+  assert.ok(!decisions([failed, done]).decision.retry)
+})
+
+test('FOOT-04 40 列长目标前保留失败入口，重连后成功不显示旧失败和正文', async t => {
+  const s = screen(t, [send])
+  s.output.columns = 40
+  s.output.emit('resize')
+  const failed = { ...send, project: '项目'.repeat(40), status: 'failed' }
+  s.actions.update([failed])
+  assert.match(await s.show(), /发送失败 Ctrl\+R 恢复/)
+  s.actions.update([])
+  s.actions.update([failed, { ...send, id: 'c', status: 'done', result: '投递正文' }])
+  assert.doesNotMatch(await s.show(), /发送失败|Ctrl\+R|已发送|投递正文/)
+  assert.deepEqual(s.calls, [])
+  assert.deepEqual(s.chat, [])
+})
+
+test('FOOT-04 Ctrl+R 仅恢复到空草稿，同批 Enter 不发送，重新核对后手动提交', async t => {
+  const failed = { ...send, status: 'failed', text: '原文\n第二行' }
+  const s = screen(t, [failed])
+  assert.match(await s.show('已有草稿\x12'), /发送失败/)
+  assert.equal(s.rl.line, '已有草稿')
+  const restored = await s.show('\x15\x12\r\r')
+  assert.doesNotMatch(restored, /发送失败/)
+  assert.equal(s.rl.line, '/send sample 原文\v第二行')
+  assert.deepEqual(s.chat, [])
+  assert.deepEqual(s.calls, [])
+  await s.show('。\r')
+  assert.deepEqual(s.chat, ['/send sample 原文\v第二行。'])
+})
+
+test('FOOT-04 其他发送成功不解除未知警示，原请求确认成功才解除', () => {
+  const unknown = { ...send, status: 'unknown' }
+  const done = { ...send, id: 'c', status: 'done' }
+  const { actions, decision } = decisions([unknown])
+  actions.update([unknown, done])
+  assert.match(decision.warning, /^结果未知/)
+  assert.equal(decision.retry, undefined)
+  actions.update([])
+  actions.update([unknown, done], true)
+  assert.match(decision.warning, /^结果未知/)
+  actions.update([{ ...unknown, status: 'done' }, done])
+  assert.ok(!decision.warning && !decision.receipt)
+})
+
+test('FOOT-04 未知和绑定失败均不提供 Ctrl+R', () => {
+  for (const row of [{ ...send, status: 'unknown' }, { ...adopt, status: 'failed' }]) {
+    const { decision } = decisions([row])
+    assert.match(decision.warning, row.kind === 'send' ? /^结果未知.*核对/ : /失败/)
+    assert.doesNotMatch(decision.warning, /Ctrl\+R/)
+    assert.equal(decision.retry, undefined)
+  }
+})
 
 test('延迟到达的初始待确认列表不打断打字，后续新增操作才弹出', async t => {
   const ready = Promise.withResolvers()
@@ -95,8 +209,7 @@ test('新请求自动弹出，Enter 只确认一次，关闭后恢复多行草�
   await s.show('\r\r')
   assert.deepEqual(s.calls, [['a', true]])
   const chat = await s.show()
-  assert.match(chat, /回执/)
-  assert.doesNotMatch(chat, /确认 Enter/)
+  assert.doesNotMatch(chat, /已发送|回执|确认 Enter/)
   assert.equal(cursor(), before)
   assert.deepEqual(s.chat, ['聊天'])
   assert.equal(s.rl.line, '草\v稿')
@@ -237,7 +350,7 @@ test('另一端先处理不移交选择，重新打开核对改绑前后的目�
   await s.show(open)
   await s.show(right)
   s.actions.update([{ ...send, status: 'done' }, adopt])
-  assert.match(await s.show('\r'), /已发送/)
+  assert.doesNotMatch(await s.show('\r'), /已发送|发送消息给/)
   assert.deepEqual(s.calls, [])
   const view = await s.show(open)
   for (const text of ['old', 'lead0', '/tmp/old', 'remote', 'lead2']) assert.ok(view.includes(text), text)
@@ -359,7 +472,7 @@ test('消息逐行标记，主动翻到末页也能确认当前请求', async t 
   assert.deepEqual(s.calls, [['a', true]])
 })
 
-test('另一端执行时分隔行显示结果，提交中的迟到回执不影响下一个选择', async t => {
+test('另一端执行时不显示正文回执，提交中的迟到回执不影响下一个选择', async t => {
   const s = screen(t, [send, adopt])
   const pending = Promise.withResolvers()
   s.actions.decide = (id, approve) => {
@@ -374,12 +487,12 @@ test('另一端执行时分隔行显示结果，提交中的迟到回执不影�
   await s.show('\x03')
   await s.show('草稿')
   s.actions.update([{ ...send, status: 'running' }, adopt])
-  assert.match(await s.show(), /执行中/)
+  assert.doesNotMatch(await s.show(), /执行中/)
   const final = { ...send, status: 'done', result: '回执一' }
   s.actions.update([final, adopt])
   s.actions.update([final, adopt])
   const chat = await s.show()
-  assert.equal(chat.split('回执一').length, 2)
+  assert.doesNotMatch(chat, /已发送|回执一/)
   assert.match(chat, /> 草稿/)
   await s.show(open)
   await s.show(right)
@@ -394,9 +507,11 @@ test('提交异常显示失败，不回显异常原文，不因重复回车重�
     s.calls.push([id, approve])
     throw Error('隐藏异常原文')
   }
+  s.output.columns = 40
+  s.output.emit('resize')
   await s.show('\x1b[103;5u')
   await s.show(right)
-  assert.match(await s.show('\r'), /提交失败/)
+  assert.match(await s.show('\r'), /提交失败.*Ctrl\+G/)
   await s.show('\r')
   assert.deepEqual(s.calls, [['a', true]])
   assert.match(await s.show('\x1b[99;5u'), /提交失败/)
@@ -434,7 +549,7 @@ test('决定回执丢失提示未知，先断线或先报错都不重发', async
     await s.show('\r')
     assert.match(await s.show(), /结果未知.*核对/)
     s.actions.update([{ ...send, status: 'done', result: '已送达' }])
-    assert.match(await s.show(), /已送达/)
+    assert.doesNotMatch(await s.show(), /结果未知|已发送|已送达/)
     assert.deepEqual(s.calls, [['a', true]])
     s.rl.close()
   }

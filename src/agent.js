@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { persona } from './paths.js'
+import { createReview } from './host/intent-review.ts'
 import { conversation, proposalContext } from './conversation.js'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -34,20 +35,25 @@ async function withActions(request) {
   }
 }
 
-function proposalTool(actions) {
+function proposalTool(actions, review) {
   return defineTool({
     name: 'propose', replay: 'unsafe',
     description: '用户明确委托时提交操作。adopt 传项目和完整地址。send 首次传项目和完整正文。' +
-      '以 Host 回执为准。明确的日常研发可直发。用户刚认可你整理的明确研发方案（如「是的」「嗯，搞啊」），立即用用户原需求提议，不追加确认。方案选择和常规部署先提交提议，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时先澄清，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
+      '仅 send 首发回应用户已看到的方案时标注 intent。结合上下文判断用户在回应什么。明确同意落实具体任务用 accept，本轮提交，不扩大范围。仅回答或确认事实是 answer，仅选择是 choice，拒绝或叫停是 cancel。未明确同意执行时不派发。' +
+      '以 Host 回执为准。方案选择和常规部署先核对，confirmation_required 时逐字询问 result，用户紧接着确认后再提议同一项目和任务。clarify 时遵循 result，只澄清缺失项。事实回答、拒绝和复核失败无需追问，禁止换措辞重试。高风险 pending 由用户在弹窗决定，聊天同意不能批准。' +
       '跟进仍用 send，从 lookup actions 核对授权 taskId 和回执，成对传 taskId 和 followUp。progress 问进度、verify 要证据均不传 text，context 只传原派发轮用户任务全文或本轮明确补充的复现条件、复现步骤或版本原文。',
     parameters: { type: 'object', properties: {
       kind: { type: 'string', enum: ['adopt', 'send'] }, project: { type: 'string' },
+      intent: { type: 'string', enum: ['accept', 'answer', 'choice', 'cancel'] },
       address: { type: 'string' }, text: { type: 'string' },
       followUp: { type: 'string', enum: ['progress', 'context', 'verify'] }, taskId: { type: 'string' },
     }, additionalProperties: false, required: ['kind', 'project'] },
     execute: async (args, api, context) => {
-      const { kind, project, address, text, followUp, taskId } = args
+      const { intent, ...input } = args
+      const { kind, project, address, text, followUp, taskId } = input
       const tracking = followUp !== undefined || taskId !== undefined
+      if (intent !== undefined && (kind !== 'send' || tracking))
+        throw Error('intent 仅用于首次发信时回应可见方案')
       if (tracking && (kind !== 'send' || !followUp || !taskId?.trim()))
         throw Error('跟进须用 send 并同时指定 followUp 和 taskId')
       const needsText = kind === 'send' && (!tracking || followUp === 'context')
@@ -56,7 +62,8 @@ function proposalTool(actions) {
       if (!project.trim() || !validAddress || !validText) throw Error('请核对项目、地址和正文是否符合操作要求')
       const turn = await api.commit(tx => proposalContext(tx, api.conversationId, api.taskId), context)
       if (!turn) throw Error('当前轮缺少单一用户聊天输入，无法提交操作')
-      const row = await withActions(() => actions.propose(args, turn, context.abortSignal))
+      const assessment = intent === undefined ? undefined : { intent, review }
+      const row = await withActions(() => actions.propose(input, turn, context.abortSignal, assessment))
       api.output(JSON.stringify(row))
       return {}
     },
@@ -99,7 +106,7 @@ export async function openAgent(dir, box, discover, actions) {
       return {}
     },
   })
-  const tools = actions ? [lookup, proposalTool(actions)] : [lookup]
+  const tools = actions ? [lookup, proposalTool(actions, createReview(models, provider, modelId))] : [lookup]
   registry.install(defineExtension({ name: 'neruko', tools }))
   const storage = await openNodeSqliteStorage(join(dir, 'chat.sqlite'))
   const harness = await Harness.open(storage, { models, registry }, ctx)

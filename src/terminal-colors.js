@@ -60,6 +60,9 @@ const fallback = { italic: 'quote', strike: 'comment', bullet: 'operator', attri
 
 export function painter(colors, depth) {
   const codes = new Map(Object.entries(colors).map(([key, color]) => [key, foreground(color, depth)]))
+  // System leaves ordinary notices unstyled but supplies ANSI status colors.
+  codes.set('statusWarning', codes.get('warning') || codes.get('update'))
+  codes.set('statusError', codes.get('error') || codes.get('removed'))
   return (key, text) => {
     const code = codes.get(key) ?? codes.get(fallback[key])
     const style = depth >= 4 && attributes.get(key)

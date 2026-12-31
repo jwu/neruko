@@ -36,13 +36,17 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   const conversation = subscription({ entries, before: history && '30', ...initial })
   const inbox = subscription([])
   const calls = []
-  const { preview, update, ...theme } = options
+  const { preview, update, rpc, ...theme } = options
   const done = runTerminal({
     history,
     watchConversation: async () => conversation,
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
-    async call(method) { if (method === 'version') return { commit: null }; calls.push(method) },
+    async call(method, params) {
+      if (method === 'version') return { commit: null }
+      calls.push(method)
+      return rpc?.(method, params)
+    },
   }, 'chat', [], () => ({ bubbles, ...theme }), preview, update)
   t.after(async () => {
     input.end()
@@ -64,8 +68,112 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
     return move?.slice(1).map(Number)
   }
   await setImmediate()
-  return { conversation, inbox, input, output, calls, done, screen, cursor, text: () => text }
+  function rawRow(n) {
+    return [...text.matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g)]
+      .findLast(match => Number(match[1]) === n)?.[2]
+  }
+  return { conversation, inbox, input, output, calls, done, screen, cursor, rawRow, text: () => text }
 }
+
+for (const columns of [40, 80]) {
+  test('FOOT-06 ' + columns + ' 列多行输入，队列、待决、思考、工作、离线和重连不改变位置', async t => {
+    const paint = painter(themes['one-dark'], 24)
+    const term = await terminal(t, [], undefined, { paint, avatarDepth: 24 })
+    term.output.columns = columns
+    term.output.emit('resize')
+    term.input.write('第一行\x1b[13;2u第二行')
+    term.inbox.push([{ id: 1 }])
+    for (const [state, label, color] of [
+      [{}, 'Ready', 'added'], [{ running: true }, 'Thinking', 'keyword'],
+      [{ running: true, partial: '回答' }, 'Working', 'operator'],
+      [{ offline: true }, '离线，正在重连', 'statusError'], [{}, 'Ready', 'added'],
+    ]) {
+      term.conversation.push({ entries: [], queued: 2, agentCount: 2, ...state })
+      const rows = await term.screen()
+      const raw = term.rawRow(24)
+      assert.ok(raw.startsWith(paint(color, '●') + paint(state.offline ? 'statusError' : 'muted', ' ' + label)), raw)
+      for (const text of ['排队 2', '待决 1']) assert.ok(raw.includes(paint('warning', text)), raw)
+      if (!state.offline) assert.ok(raw.includes(paint('muted', '2 Agents')))
+      assert.doesNotMatch(raw, /\x1b\[(?:4[0-9]|10[0-7]|7)[;m]/)
+      assert.equal(stripVTControlCharacters(raw), rows.at(-1))
+      assert.ok(width(rows.at(-1)) <= columns)
+      assert.match(rows.at(-5), /─/)
+      assert.deepEqual(rows.slice(-4, -1), ['> 第一行', '  第二行', '─'.repeat(columns)])
+      assert.deepEqual(term.cursor(), [22, 9])
+      if (columns === 80) assert.match(rows.at(-1), /Host \? · TUI \?$/)
+    }
+  })
+
+  test('FOOT-04 ' + columns + ' 列实际 /send 失败可恢复，成功不留回执、历史或占位行', async t => {
+    const paint = painter(themes['one-dark'], 24)
+    const first = Promise.withResolvers()
+    const calls = []
+    const rpc = (method, params) => {
+      calls.push([method, params])
+      return calls.length === 1 ? first.promise : { sent: true, address: 't1', id: 'sent-id' }
+    }
+    const term = await terminal(t, [], undefined, { paint, rpc, avatarDepth: 24 })
+    term.output.columns = columns
+    term.output.emit('resize')
+    const initial = await term.screen()
+    term.input.write('/send demo 测试\r')
+    const busy = await term.screen()
+    assert.match(busy.at(-4), /发送中/)
+    assert.match(busy.at(-1), /Working/)
+    first.reject(Object.assign(Error('隐藏异常'), { code: 'operation_failed' }))
+    await setImmediate()
+    const failed = await term.screen()
+    assert.match(failed.at(-4), columns === 40 ? /失败 Ctrl\+R/ : /发送失败 Ctrl\+R/)
+    assert.ok(term.rawRow(21).includes('\x1b[38;2;224;108;117m'))
+    assert.match(failed.at(-1), /Failed/)
+    term.input.write('\x12\r')
+    assert.equal((await term.screen()).at(-3), '> /send demo 测试')
+    assert.equal(calls.length, 1)
+    term.input.write('\r')
+    await setImmediate()
+    const done = await term.screen()
+    assert.deepEqual(calls, Array(2).fill(['terminalAction', { kind: 'send', project: 'demo', text: '测试' }]))
+    assert.doesNotMatch(done.join(''), /发送失败|发送中|已发送|sent-id|隐藏异常/)
+    assert.deepEqual(done.slice(-3), initial.slice(-3))
+    assert.equal(width(done.at(-4)), columns)
+  })
+}
+
+test('FOOT-04 发送结果未知，不能用 Ctrl+R 恢复重发', async t => {
+  const rpc = async () => { throw Object.assign(Error('内部异常'), { code: 'outcome_unknown' }) }
+  const term = await terminal(t, [], undefined, { rpc })
+  term.input.write('/send demo 任务\r')
+  await setImmediate()
+  term.input.write('\x12')
+  const rows = await term.screen()
+  assert.match(rows.at(-4), /结果未知.*核对/)
+  assert.doesNotMatch(rows.join(''), /Ctrl\+R|内部异常|Failed/)
+  assert.equal(rows.at(-3), '> ')
+  assert.deepEqual(term.calls, ['terminalAction'])
+})
+
+test('FOOT-05 自定义主题、系统色和无色终端保留相同的 Footer 文本', async t => {
+  for (const [name, colors, depth] of [
+    ['system', themes.system, 4], ['mono', themes.mono, 1],
+    ['custom', { muted: 'blue', fg: 'green', error: 'red', warning: 'yellow', added: 'cyan' }, 24],
+  ]) await t.test(name, async t => {
+    const paint = painter(colors, depth)
+    const term = await terminal(t, [], undefined, { paint })
+    term.conversation.push({ entries: [], queued: 2 })
+    term.inbox.push([{ id: 1 }])
+    const row = (await term.screen()).at(-1)
+    assert.match(row, /^● Ready · 排队 2 · 待决 1 +Host/)
+    const raw = term.rawRow(24)
+    if (name === 'mono') assert.equal(raw, row)
+    else {
+      assert.ok(raw.includes('\x1b[33m排队 2\x1b[39m'))
+      assert.ok(raw.startsWith(paint('added', '●') + paint('muted', ' Ready') + paint('muted', ' · ')))
+    }
+    term.conversation.push({ entries: [], failed: true })
+    await term.screen()
+    if (name !== 'mono') assert.ok(term.rawRow(24).includes('\x1b[31m Failed\x1b[39m'))
+  })
+})
 
 test('页脚固定在多行草稿下方，显示已知在线数与非零计数', async t => {
   const term = await terminal(t, [], undefined, {}, undefined, { agentCount: 2 })
@@ -77,7 +185,7 @@ test('页脚固定在多行草稿下方，显示已知在线数与非零计数',
   assert.deepEqual(term.cursor(), [22, 5])
   term.inbox.push([{ id: 42 }])
   term.conversation.push({ entries: [], agentCount: 1, running: true, queued: 3 })
-  assert.match((await term.screen()).at(-1), /^● Running · 1 Agent · 排队 3 · 待决 1 +Host/)
+  assert.match((await term.screen()).at(-1), /^● Thinking · 1 Agent · 排队 3 · 待决 1 +Host/)
   term.conversation.push({ entries: [], agentCount: 0 })
   assert.match((await term.screen()).at(-1), /^● Ready · 0 Agents · 待决 1 +Host/)
   term.conversation.push({ entries: [] })
@@ -88,7 +196,7 @@ test('页脚缩窄时先省版本和分隔符，离线不显示过期在线数',
   const term = await terminal(t)
   term.inbox.push([{ id: 42 }])
   term.conversation.push({ entries: [], agentCount: 2, queued: 3, running: true })
-  for (const [columns, expected] of [[32, '● Running 2 Agents 排队 3 待决 1'], [18, '● Running 2 Agents'], [9, '● Running']]) {
+  for (const [columns, expected] of [[33, '● Thinking 2 Agents 排队 3 待决 1'], [19, '● Thinking 2 Agents'], [10, '● Thinking']]) {
     term.output.columns = columns
     term.output.emit('resize')
     assert.equal((await term.screen()).at(-1), expected)

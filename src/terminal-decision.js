@@ -4,7 +4,6 @@ import width from 'string-width'
 const status = {
   pending: '待确认', running: '执行中', done: '已完成', cancelled: '已取消', failed: '失败', unknown: '结果未知',
 }
-const stateLabel = row => row.kind === 'send' && row.status === 'done' ? '已发送' : status[row.status]
 const pending = row => row.status === 'pending'
 const title = row => row.kind === 'send' ? '发送消息' : '绑定项目'
 // Make terminal controls and directional overrides visible, including in paths.
@@ -48,9 +47,21 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
 
   function report(row) {
     if (!pending(row) && states.get(row.id) !== row.status) {
-      receipt = `${stateLabel(row)} ${safe(row.project)} → ${safe(row.address)}${row.result ? ' ' + safe(row.result) : ''}`
-      if (row.status === 'unknown' || row.status === 'failed') warnings.set(row.id, receipt)
-      else warnings.delete(row.id)
+      const send = row.kind === 'send'
+      const target = `${safe(row.project)} → ${safe(row.address)}${row.result ? ' ' + safe(row.result) : ''}`
+      receipt = ''
+      warnings.delete(row.id)
+      // A later send supersedes the previous draft recovery offer, never an uncertain outcome.
+      if (send && ['failed', 'done', 'unknown'].includes(row.status)) {
+        for (const [id, warning] of warnings) if (warning.retry) warnings.delete(id)
+      }
+      if (row.status === 'unknown') {
+        warnings.set(row.id, { message: `结果未知，先核对，勿重复操作 · ${target}` })
+      } else if (row.status === 'failed') {
+        warnings.set(row.id, send
+          ? { message: `发送失败 Ctrl+R 恢复 · ${target}`, retry: row }
+          : { message: `绑定失败 · ${target}` })
+      } else if (!send || row.status === 'cancelled') receipt = `${status[row.status]} ${target}`
     }
     states.set(row.id, row.status)
   }
@@ -98,8 +109,8 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     } catch (cause) {
       const latest = rows.find(item => item.id === row.id)
       if (cause?.code === 'outcome_unknown' && (!latest || pending(latest) || latest.status === 'running'))
-        warnings.set(row.id, `结果未知，请先核对，勿重复操作 · ${title(row)} ${safe(row.project)}`)
-      else if (latest && pending(latest)) warnings.set(row.id, `提交失败，请重新核对 · ${title(row)} ${safe(row.project)}`)
+        warnings.set(row.id, { message: `结果未知，先核对，勿重复操作 · ${title(row)} ${safe(row.project)}` })
+      else if (latest && pending(latest)) warnings.set(row.id, { message: `提交失败 Ctrl+G 核对 · ${title(row)} ${safe(row.project)}` })
     } finally {
       submitting.delete(row.id)
       if (current?.id === row.id) select(undefined)
@@ -204,7 +215,15 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
 
   return {
     key, overlay, turn,
-    get warning() { return current ? '' : warnings.values().next().value },
+    get sending() { return Boolean(submitting.size) || rows.some(row => row.kind === 'send' && row.status === 'running') },
+    get warning() { return current ? '' : warnings.values().next().value?.message },
+    get retry() { return current ? undefined : warnings.values().next().value?.retry },
+    retried(id) {
+      if (warnings.get(id)?.retry) {
+        warnings.delete(id)
+        refresh()
+      }
+    },
     get receipt() { return current || warnings.size ? '' : receipt },
     get active() { return Boolean(current) },
     get busy() { return Boolean(current || closing || submitting.size) },

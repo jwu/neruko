@@ -107,7 +107,7 @@ test('TUI-03/04 TUI-16 从右侧气泡跨行拖选，原按钮位置单击不重
   assert.deepEqual(term.calls, [])
 })
 
-test('TUI-16 旧热区每一列单击都不复制，提示无占位且草稿和光标不动', async t => {
+test('TUI-16 TUI-17 旧热区每一列单击都不复制，分隔线不变且草稿和光标不动', async t => {
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
   const term = await terminal(t)
   term.input.write('草稿\x1b[D')
@@ -122,7 +122,7 @@ test('TUI-16 旧热区每一列单击都不复制，提示无占位且草稿和�
       expected.push('草稿')
     }
     const selected = await term.screen()
-    assert.equal(selected.at(-2), 'Ctrl+C' + '─'.repeat(term.output.columns - 6))
+    assert.equal(selected.at(-2), initial.at(-2))
     drag(term, x, 23, x, 23)
     const cleared = await term.screen()
     assert.deepEqual(cleared.slice(-3), initial.slice(-3))
@@ -1776,7 +1776,7 @@ test('TUI-14 选区先于清空和退出处理，生成中连续复制不提交�
     term.input.write(key)
     const next = await term.screen()
     assert.equal(next.at(-3), rows.at(-3))
-    assert.doesNotMatch(next.at(-2), /Ctrl\+X/)
+    assert.equal(next.at(-2), rows.at(-2))
     assert.deepEqual(copies(term), Array(count + 1).fill('前后'))
     assert.deepEqual(term.cursor(), cursor)
     assert.deepEqual(term.calls, [])

@@ -3,34 +3,13 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
-import { screenInput, copyShortcuts } from '../src/terminal-input.js'
+import { screenInput, isCopyShortcut } from '../src/terminal-input.js'
 
-test('TUI-13 显示当前终端能用的复制键，隐藏兼容键，远程不推断客户端平台', () => {
-  for (const os of ['win32', 'linux']) {
-    const keys = copyShortcuts(os, {})
-    assert.equal(keys.hint, 'Ctrl+C')
-    assert.ok(keys.accept('\x1b[99;9u'))
-    assert.equal(keys.hint, 'Ctrl+C')
-  }
-  const mac = copyShortcuts('darwin', { TERM_PROGRAM: 'ghostty' })
-  assert.equal(mac.hint, '')
-  assert.ok(mac.accept('\x18'))
-  assert.equal(mac.hint, '')
-  assert.ok(mac.accept('\x03'))
-  assert.equal(mac.hint, 'Ctrl+C')
-  assert.ok(mac.accept('\x1b[99;9u'))
-  assert.equal(mac.hint, 'Cmd+C')
-  assert.ok(mac.accept('\x1b[99;5u'))
-  assert.equal(mac.hint, 'Cmd+C')
-  for (const key of ['SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) {
-    const remote = copyShortcuts('linux', { [key]: 'test' })
-    assert.equal(remote.hint, '')
-    assert.ok(!remote.accept('\x1b[99;3u'))
-    assert.ok(remote.accept('\x1b[99;9u'))
-    assert.equal(remote.hint, '')
-    assert.ok(remote.accept('\x1b[99;5u'))
-    assert.equal(remote.hint, 'Ctrl+C')
-  }
+test('TUI-17 识别传入的复制键，不依赖平台或之前收到的按键', () => {
+  for (const key of ['\x03', '\x1b[99;5u', '\x1b[99;9u', '\x18', '\x1b[120;5u'])
+    assert.ok(isCopyShortcut(key))
+  for (const key of ['c', '\x1b[99;3u', '\x1b[99;9:3u', '\r'])
+    assert.ok(!isCopyShortcut(key))
 })
 
 function capture(t) {

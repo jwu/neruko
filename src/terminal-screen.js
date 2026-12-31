@@ -3,7 +3,7 @@ import { textSelection, overlayText, plain } from './terminal-selection.ts'
 import { copyText } from './terminal-clipboard.ts'
 import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaking, speechMotion, thinking } from './terminal-avatar.js'
 import { layoutAnswer } from './terminal-highlight.js'
-import { guardDecisionKeys, copyShortcuts } from './terminal-input.js'
+import { guardDecisionKeys, isCopyShortcut } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
 import { watchTaskBlocks, reconcileBriefs, anchorBriefs, briefAlert } from './terminal-notifications.js'
 import { transcriptScroll } from './terminal-scroll.js'
@@ -320,8 +320,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const output = process.stdout
   const scroll = transcriptScroll()
   const selection = textSelection()
-  const shortcuts = copyShortcuts()
-  let hintRow, hintVisible = false
   let historyContent = [], copyTimer, copyStatus = '', copying = false, stopColors
   // Capture each release before another drag can replace the selection.
   const copies = []
@@ -371,7 +369,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
 
   let briefs, deliveryError, sending = false, restoringDraft = false
   function copyKey(sequence) {
-    if (!selection.text || selection.layer !== decision?.layer || !shortcuts.accept(sequence)) return false
+    if (!selection.text || selection.layer !== decision?.layer || !isCopyShortcut(sequence)) return false
     void copy()
     // A keyboard copy during a drag completes this gesture. Its trailing
     // mouse release must not enqueue a second write.
@@ -715,17 +713,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       dismissCopy()
     }
     const selectable = decision?.active ? popup : content
-    hintRow = undefined
-    if (height >= 3 && !borrowRule) {
-      const hint = shortcuts.hint
-      const visible = selection.dragging ? hintVisible : !!selection.text
-      const label = visible && width(hint) <= columns ? hint : ''
-      if (label) {
-        hintRow = lines.length
-        selectable[hintRow] = [{ left: 0, text: label }]
-      }
-      lines.push(paint('fg', label) + paint('info', '─'.repeat(columns - width(label))))
-    }
+    if (height >= 3 && !borrowRule) lines.push(paint('info', '─'.repeat(columns)))
     if (height >= 2) {
       const failedSend = decision?.warning ? decision.retry : deliveryError?.line
       const state = failedSend && !inFlight && !view.running ? { ...view, failed: true } : view
@@ -751,11 +739,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       lines[0] = prefix + label + '\x1b[27m'
     }
     selection.paint(lines, selectable, layer, firstRow)
-    if (!selection.active && hintRow !== undefined) {
-      lines[hintRow] = paint('info', '─'.repeat(columns))
-      selectable[hintRow] = undefined
-      hintRow = undefined
-    }
     const cursor = input.cursor + 1
     if (!selection.text && !popup[cursorRow - 1] && width(input.glyph ?? ' ') <= columns) {
       const line = lines[cursorRow - 1]
@@ -795,7 +778,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   }
   function resize() {
     selection.clear()
-    hintRow = undefined
     decision?.resize()
     previous = []
     cache.clear()
@@ -852,9 +834,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const { room } = viewport(columns, output.rows || 24)
     if (pointer) {
       if (event.type === 'press') {
-        // Keep a visible hint selectable during a drag without adding a new
-        // text fragment under a gesture that began on the plain divider.
-        hintVisible = hintRow !== undefined
         selection.clear()
         refresh()
       }

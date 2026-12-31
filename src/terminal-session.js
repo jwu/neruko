@@ -23,19 +23,20 @@ export async function terminalSession(observe) {
   const conversation = subscription({ entries: [], before: null, offline: true, epoch })
   const inbox = subscription([])
   const actions = subscription([])
-  async function followActions(client) {
-    if (!client.watchActions) return
+  const notifications = subscription([])
+  async function followOptional(client, method, target) {
+    if (!client[method]) return
     try {
-      const next = await client.watchActions()
+      const next = await client[method]()
       if (client !== current || stopped) return next.stop()
       // The first snapshot can arrive after the user has already started typing.
-      actions.publish(next.value, true)
+      target.publish(next.value, true)
       next.start(rows => {
-        if (client === current && !stopped) actions.publish(rows)
+        if (client === current && !stopped) target.publish(rows)
       })
     } catch {
       // Older Hosts do not implement this subscription. Never keep a stale offer.
-      if (client === current && !stopped) actions.publish([])
+      if (client === current && !stopped) target.publish([])
     }
   }
   const watch = observe(state => {
@@ -45,14 +46,17 @@ export async function terminalSession(observe) {
       if (!current) return
       current = null
       actions.publish([])
+      notifications.publish([])
       conversation.publish({ ...conversation.value, offline: true })
       return
     }
     if (state.client !== current || state.conversation !== lastView) {
       if (state.client !== current) {
         epoch++
+        if (current) notifications.publish([])
         current = state.client
-        followActions(current)
+        followOptional(current, 'watchActions', actions)
+        followOptional(current, 'watchNotifications', notifications)
       }
       lastView = state.conversation
       conversation.publish({ ...lastView, offline: false, epoch })
@@ -66,6 +70,8 @@ export async function terminalSession(observe) {
     watchConversation: () => conversation,
     watchInbox: () => inbox,
     watchActions: () => actions,
+    watchNotifications: () => notifications,
+    ackNotifications: ids => current?.ackNotifications(ids),
     async decideAction(id, approve) {
       if (!current) throw Error('连接已断开，请等待重连后再确认')
       return current.decideAction(id, approve)

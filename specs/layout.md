@@ -15,7 +15,8 @@
 | [src/terminal.js](../src/terminal.js) | 解析终端命令，用 `readline` 读取输入，选择全屏或逐行显示 |
 | [src/terminal-screen.js](../src/terminal-screen.js) | 在备用屏幕上排列消息、显示草稿和定位光标，负责翻阅消息与退出清理 |
 | [src/timeline.js](../src/timeline.js) | 按消息 `id` 合并订阅和历史页，供客户端补读可见消息 |
-| [src/client.js](../src/client.js)、[src/local.js](../src/local.js) | 前者管理请求和订阅，后者通过本机 Unix 域套接字传输逐行 JSON |
+| [src/protocol.ts](../src/protocol.ts)、[src/client.ts](../src/client.ts) | 协议定义请求参数、回执和订阅视图。客户端按帧编号分发结果，只导入类型 |
+| [src/local.js](../src/local.js) | 通过本机 Unix 域套接字传输逐行 JSON |
 | [src/reconnect.js](../src/reconnect.js) | 协调重连、取消等待和两份订阅快照的交付 |
 | [src/host/](../src/host/) | 管理连接、写锁、操作校验、项目工作线程、收件箱刷新和提醒 |
 | [src/agent.js](../src/agent.js)、[src/conversation.js](../src/conversation.js) | 前者配置模型、人格和工具，后者提交对话、等待回答并筛选可见记录 |
@@ -24,6 +25,8 @@
 | [src/adapters/](../src/adapters/) | 执行 Herdr 命令、读取事件流和接收 HTTP 请求 |
 | [tests/](../tests/) | Node 测试、模拟服务和隔离数据 |
 | [scripts/](../scripts/) | 仓库维护脚本，包括[按需预览](../workflows/change.md#按需预览)和[独立安装的更新与回退](../workflows/deploy.md)。正式聊天的启动不依赖这些脚本 |
+
+新增模块优先使用 TypeScript。Node.js 24 直接运行 `.ts`，相对导入写明文件扩展名，纯类型用 `import type`。保留已有 JavaScript 入口，按模块逐步迁移。运行 `npm run typecheck` 检查类型，`npm test` 会先检查类型再运行测试。配置见 [tsconfig.json](../tsconfig.json)。
 
 从入口向核心传入外部能力。比如[项目工作线程](../src/host/project-worker.js)将 [hc](../src/adapters/herdr.js) 传给[项目路由](../src/core/projects.js)，项目路由决定何时发信，测试可直接替换命令执行器。核心模块不导入 CLI，也不直接启动外部进程。
 
@@ -65,7 +68,7 @@ Host 负责组装依赖、打开和释放资源，通过 [agent](../src/agent.js
 
 ### 同一个操作在各端的含义
 
-[本机客户端](../src/client.js)直接提供提交、等待、订阅、历史分页和中止方法。其余操作通过 `call(method, params)` 调用[运行时](../src/host/runtime.js)和[操作表](../src/host/operations.js)。下表按操作名列出语义。操作回执说明请求是否受理，订阅更新反映工作进展。各端按结果类型和错误码分支，不解析终端文案。Host 只返回获准展示的字段，排除内部提示、工具原始输出、模型配置和原始异常。
+[本机客户端](../src/client.ts)直接提供提交、等待、订阅、历史分页和中止方法。其余操作通过 `call(method, params)` 调用[运行时](../src/host/runtime.js)和[操作表](../src/host/operations.js)。下表按操作名列出语义。操作回执说明请求是否受理，订阅更新反映工作进展。各端按结果类型和错误码分支，不解析终端文案。Host 只返回获准展示的字段，排除内部提示、工具原始输出、模型配置和原始异常。
 
 | 操作示例 | 共享语义 |
 | --- | --- |

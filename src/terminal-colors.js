@@ -2,14 +2,14 @@
 // Palette adapted from https://github.com/atom/one-dark-syntax/blob/master/styles/colors.less
 export const themes = {
   system: {
-    fg: 'default',
+    fg: 'default', muted: '#888888', update: 'yellow',
     heading: 'magenta', strong: 'blue', inlineCode: 'green', link: 'blue', quote: 'green',
     keyword: 'magenta', string: 'green', number: 'yellow', function: 'blue', type: 'yellow',
     operator: 'cyan', added: 'green', removed: 'red', fence: 'cyan', comment: 'cyan',
   },
   mono: {},
   'one-dark': {
-    fg: '#ABB2BF',
+    fg: '#ABB2BF', muted: '#848B98', update: '#E5C07B',
     logo: '#C678DD', neruko: '#C678DD', user: '#61AFEF',
     info: '#56B6C2', warning: '#E5C07B', error: '#E06C75',
     heading: '#C678DD', strong: '#61AFEF', inlineCode: '#98C379', link: '#61AFEF',

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { taskNotifications } from './task-notifications.js'
 import { automation } from './automation.js'
 import { projects } from './projects.js'
 import { join } from 'node:path'
@@ -17,7 +18,7 @@ export function inbox(dir, runHerdr) {
       .run(lead, kind, body).lastInsertRowid
   }
   return {
-    registry, report, ...automation(db, registry, report),
+    registry, report, notifications: taskNotifications(db), ...automation(db, registry, report),
     pending: () => db.prepare("SELECT * FROM reports WHERE kind='ask' AND reply IS NULL ORDER BY id").all(),
     recent: () => db.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 20').all(),
     reply(id, body) {

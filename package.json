@@ -5,7 +5,8 @@
   "license": "MIT",
   "repository": "github:jwu/neruko",
   "scripts": {
-    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && node --test",
     "start": "node neruko.js"
   },
   "type": "module",
@@ -19,5 +20,9 @@
   "engines": {
     "node": ">=24"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
 }

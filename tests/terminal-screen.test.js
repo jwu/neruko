@@ -36,14 +36,14 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   const conversation = subscription({ entries, before: history && '30', ...initial })
   const inbox = subscription([])
   const calls = []
-  const { preview, ...theme } = options
+  const { preview, update, ...theme } = options
   const done = runTerminal({
     history,
     watchConversation: async () => conversation,
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
-    async call(method) { calls.push(method) },
-  }, 'chat', [], () => ({ bubbles, ...theme }), preview)
+    async call(method) { if (method === 'version') return { commit: null }; calls.push(method) },
+  }, 'chat', [], () => ({ bubbles, ...theme }), preview, update)
   t.after(async () => {
     input.end()
     conversation.disconnect()
@@ -66,6 +66,50 @@ async function terminal(t, entries = [], bubbles, options = {}, history, initial
   await setImmediate()
   return { conversation, inbox, input, output, calls, done, screen, cursor, text: () => text }
 }
+
+test('页脚在 80 和 40 列间缩放，不挤占待决、离线与排队', async t => {
+  const term = await terminal(t)
+  assert.match((await term.screen()).at(-2), /Host \? · TUI \?$/)
+  term.output.columns = 40
+  term.output.emit('resize')
+  term.inbox.push([{ id: 1 }])
+  term.conversation.push({ entries: [], queued: 2, offline: true })
+  const narrow = await term.screen()
+  assert.equal(narrow.length, 24)
+  assert.match(narrow.at(-2), /离线.*排队 2.*待决 1/)
+  assert.doesNotMatch(narrow.at(-2), /Host/)
+  term.output.columns = 80
+  term.output.emit('resize')
+  term.input.write('/version\r')
+  const wide = await term.screen()
+  assert.match(wide.at(-2), /离线.*待决 1.*Host \? · TUI \?$/)
+  assert.match(wide.join('\n'), /Host 未知\nTUI 未知\n已部署 .*\nTUI 可用更新：未知/)
+  assert.deepEqual(term.calls, [])
+})
+
+test('升级首帧离线仍可编辑，重连补页恢复锚点', async t => {
+  const state = { draft: '前后', cursor: 1, anchor: { id: 4, offset: 0 } }
+  const update = { state, ready() {} }
+  const term = await terminal(t, [], undefined, { update }, async () => ({ before: null, entries: numbered(1, 29) }), { offline: true, epoch: 0 })
+  term.input.write('中')
+  assert.equal((await term.screen()).at(-1), '> 前中后')
+  term.conversation.push({ entries: numbered(30, 70), before: '30', epoch: 1 })
+  await setImmediate()
+  const restored = await term.screen()
+  assert.match(restored[1], /记录 4/)
+  assert.equal(restored.at(-1), '> 前中后')
+  assert.deepEqual(term.calls, [])
+})
+
+test('升级补页失败仍显示可编辑的草稿', async t => {
+  const state = { draft: '前后', cursor: 1, anchor: { id: 4, offset: 0 } }
+  const term = await terminal(t, numbered(30, 70), undefined, { update: { state, ready() {} } }, async () => { throw Error('历史暂不可用') })
+  term.input.write('中')
+  const rows = await term.screen()
+  assert.match(rows.at(-2), /原记录不可用/)
+  assert.equal(rows.at(-1), '> 前中后')
+  assert.deepEqual(term.calls, [])
+})
 
 test('全屏预览标志固定，缩窄、翻页与离线保留待决和草稿', async t => {
   const entries = numbered(1, 80)
@@ -224,7 +268,7 @@ test('滚轮、跳转和拖动不会写入草稿，翻阅旧消息时保持位�
   term.input.write('\x1b[<64;7;8M')
   const older = await term.screen()
   assert.equal(older[1], latest[0])
-  assert.match(older.at(-2), /Ctrl\+End ↓ $/)
+  assert.match(older.at(-2), /Ctrl\+End ↓  Host \? · TUI \?$/)
   term.input.write('\x1b[<72;7;8M')
   const held = await term.screen()
   assert.equal(held[5], older[0])
@@ -694,7 +738,7 @@ test('四行趴姿共享分隔线，图形确认前用前景字符，草稿不�
   assert.ok(term.text().includes('\x1b_Ga=q,i=52418'))
   assert.doesNotMatch(term.text(), /_Ga=T|\x1b\[48;/)
   const rows = await term.screen()
-  assert.match(rows.at(-2), /^───.*╭╥╮.*─$/)
+  assert.match(rows.at(-2), /^───.*╭╥╮.*─ Host \? · TUI \?$/)
   assert.match(rows.at(-5), /▄▆/)
   term.input.write('\x1b_Gi=52418;OK\x1b\\')
   await term.screen()
@@ -1002,7 +1046,7 @@ test('全屏表情从输入区随提交上移，排队时只显示一个，完�
   const term = await terminal(t)
   const idle = await term.screen()
   assert.equal(idle.at(-3), '（-_-）')
-  assert.match(idle.at(-2), /^─+$/)
+  assert.match(idle.at(-2), /^─+ Host \? · TUI \?$/)
   term.input.write('问题')
   assert.equal((await term.screen()).at(-3), '（o_o）')
   term.input.write('\r')

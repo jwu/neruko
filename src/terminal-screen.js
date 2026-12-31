@@ -3,6 +3,7 @@ import { characterPortrait, followDraft, glance, graphicsQuery, portrait, speaki
 import { layoutAnswer } from './terminal-highlight.js'
 import { guardDecisionKeys } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
+import { watchBriefs } from './terminal-notifications.js'
 import { transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -232,7 +233,9 @@ const idleFrames = [
   [600, '（-_-）', ' .'],
 ]
 
-export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, banner = '', actions) {
+export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, banner = '', actions, client, options = {}) {
+  const { versions, update } = options
+  let restore = update?.state?.anchor, switching = false
   const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
   const scroll = transcriptScroll()
@@ -240,19 +243,22 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   let view = conversation.value
   let pending = inbox.value.length
   let previous = [], history = [], scheduled, closed = false, scrollbar = false
-  const notices = []
+  const notices = update?.state?.notices ?? []
   let cache = new Map(), dirty = true
   let held, missing = false
   let loading = false, loadFailed = false, nearTop = false, unread = false
   let replyRow = 0, lift, step = 0, submitted = false
 
-  function notice(text) {
+  let briefs
+  const positions = new Map()
+  function notice(text, schedule = true) {
     if (closed) return
     notices.push({ text, after: view.entries.at(-1)?.id })
-    if (notices.length > 20) notices.shift()
-    invalidate()
+    if (notices.length > 40) notices.splice(notices.findIndex(row => !row.notification), 1)
+    dirty = true
+    if (schedule) refresh()
   }
-  const decision = actions && terminalDecision(actions, refresh, notice, wrap, fitLine, paint)
+  const decision = actions && terminalDecision(actions, refresh, wrap, fitLine, paint)
   decision?.setOffline(view.offline)
 
   const picture = portrait()
@@ -303,6 +309,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
 
   function rebuild(columns) {
     const marks = []
+    positions.clear()
     // The header must not disappear when the scrollbar takes the last column.
     const rows = header(pending).split('\n').filter(line => width(line) <= (output.columns || 80))
     // Reflow committed entries only when they enter the window or its width changes.
@@ -312,7 +319,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
     function appendNotices(after) {
       for (const notice of notices) {
-        if (notice.after === after) append(wrap(notice.text, columns))
+        if (notice.after !== after) continue
+        if (notice.notification) positions.set(notice.notification, rows.length)
+        append(wrap(notice.text, columns))
       }
     }
     const framedUser = Boolean(corners[bubbleStyle('user', columns, bubbles)])
@@ -351,7 +360,6 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         else break
       }
     }
-    if (decision?.hint && labels.length < height - 1) labels.push(fitLine(decision.hint, columns))
     const input = draft(rl, columns, height - labels.length, paint)
     if (labels.length) {
       input.lines.unshift(...labels.map(line => paint('warning', line)))
@@ -387,12 +395,25 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (closed || rl.closed) return
     const columns = output.columns || 80, height = output.rows || 24
     const { input, active, face, suffix, room, gap, avatar, caption } = viewport(columns, height)
+    const showBriefs = briefs && room && !restore && !decision?.active && !view.offline
+    if (showBriefs && scroll.following) {
+      for (const [id, text] of briefs.lines) {
+        if (notices.some(item => item.notification === id)) continue
+        notice(text, false)
+        notices.at(-1).notification = id
+      }
+    }
     if (dirty) rebuild(columns - Number(scrollbar && columns > 1))
     const overflow = columns >= 16 && room > 1 && history.length > room
     if (scrollbar !== overflow) {
       scrollbar = overflow
       cache.clear()
       rebuild(columns - Number(scrollbar))
+    }
+    if (restore && !view.offline) {
+      if (scroll.restore(restore)) restore = undefined
+      else if (view.before && (!view.entries.length || view.entries[0].id > restore.id)) loadEarlier()
+      else finishRecovery(true)
     }
     const { start, thumb, size, following } = scroll.layout(history.length, room)
     const lines = history.slice(start, start + room)
@@ -413,10 +434,10 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     if (following) unread = false
     const pagination = nearTop && (loading ? '正在加载历史' : loadFailed ? '读取失败，上翻重试'
       : !start && view.before === null && '已到开头')
-    const recovery = view.offline ? '离线，正在重连' : held ? '正在恢复阅读位置' : missing && '原记录不可用'
-    const items = [recovery, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !recovery && pagination,
+    const recovery = view.offline ? '离线，正在重连' : held || restore ? '正在恢复阅读位置' : missing && '原记录不可用'
+    const items = [decision?.warning, recovery, decision?.hint, (missing || held) && 'Ctrl+End ↓', unread && '有新消息', !recovery && pagination,
       !missing && !held && !following && 'Ctrl+End ↓',
-      view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`].filter(Boolean)
+      view.queued && `排队 ${view.queued}`, pending && `待决 ${pending}`, decision?.receipt].filter(Boolean)
     let rule = items.length ? ` ${items.join(' · ')} ` : ''
     let left = '', image = '', ruleSpace = columns
     if (avatar !== undefined) {
@@ -454,11 +475,23 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       rule = items.join(separator)
       if (width(rule) > ruleSpace) rule = fitLine(!recovery && loadFailed && pagination ? '上翻重试' : rule, ruleSpace)
     }
-    if (height > input.lines.length) lines.push(left + paint('info', '─'.repeat(columns - width(left) - width(rule))) + paint('warning', rule))
+    if (height > input.lines.length) {
+      const available = columns - width(left) - width(rule)
+      const version = versions?.footer(ruleSpace - width(rule), paint) ?? ''
+      lines.push(left + paint('info', '─'.repeat(available - width(version))) + paint('warning', rule) + version)
+    }
     const cursorRow = lines.length + input.row + 1
     lines.push(...input.lines)
     decision?.overlay(lines, columns, room)
     render(lines, image, cursorRow, input.cursor + 1)
+    if (showBriefs) {
+      const visible = [...briefs.lines.keys()].filter(id => positions.get(id) >= start && positions.get(id) < start + room)
+      if (visible.length) {
+        for (const id of visible) briefs.lines.delete(id)
+        briefs.acknowledge(visible)
+        if (!briefs.lines.size) briefs = undefined
+      }
+    }
   }
 
   function render(lines, image, cursorRow, cursorColumn) {
@@ -485,7 +518,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     invalidate()
   }
   function finishRecovery(unavailable = false) {
-    held = undefined
+    held = restore = undefined
     missing = unavailable
     invalidate()
   }
@@ -501,7 +534,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       } while (held && !closed && !view.offline && view.epoch === epoch)
     } catch {
       if (view.epoch !== epoch || view.offline) return
-      if (held) finishRecovery(true)
+      if (held || restore) finishRecovery(true)
       else loadFailed = true
     } finally {
       if (view.epoch === epoch) loading = false
@@ -509,17 +542,22 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     }
   }
   function follow() {
-    if (held || missing) finishRecovery()
+    if (held || restore || missing) finishRecovery()
     nearTop = unread = false
     scroll.follow()
   }
   function navigate(event) {
-    if (closed || decision?.active || (!mouse && event.x !== undefined)) return
+    if (closed || rl.input.isPasting?.() || (!mouse && event.x !== undefined)) return
+    if (decision?.busy) {
+      if (event.type === 'wheel') decision.turn(Math.sign(event.lines))
+      return
+    }
     const columns = output.columns || 80
     const { room } = viewport(columns, output.rows || 24)
     if (event.type === 'press' && !scrollbar) return
     const moved = scroll.move(event, history.length, room, columns, typeof view.before === 'string')
     if (!moved) return
+    restore = undefined
     nearTop = moved.nearTop
     if (nearTop) loadEarlier()
     if (scroll.following) {
@@ -564,7 +602,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     process.off('SIGINT', terminate)
     process.off('SIGTERM', terminate)
     if (mouse) output.write('\x1b[?1006l\x1b[?1002l\x1b[?1000l')
-    if (decision) output.write('\x1b[?2004l')
+    if (decision && !switching) output.write('\x1b[?2004l')
     output.write('\x1b[<u\x1b[?1049l')
   }
   // Push disambiguation only in the alternate screen, then pop it on exit.
@@ -632,6 +670,46 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     pending = items.length
     invalidate()
   })
+  watchBriefs(client, rl, (lines, rows, acknowledge) => {
+    briefs = lines.length ? { lines: new Map(rows.map((row, i) => [row.id, lines[i]])), acknowledge } : undefined
+    for (const item of notices) {
+      if (item.notification && !briefs?.lines.has(item.notification)) delete item.notification
+    }
+    if (briefs && !scroll.following) unread = true
+    refresh()
+  })
+  if (update?.state) {
+    // Keep line endings queued during process handoff in the draft. Give stdin
+    // one full I/O poll before accepting Enter, including terminals without paste markers.
+    rl.input.restoring = true
+    setImmediate(() => setImmediate(() => {
+      rl.input.restoring = false
+      if (!closed) versions.start(refresh)
+    }))
+  } else versions?.start(refresh)
+  if (update) {
+    const short = versions.value.tui?.slice(0, 7) ?? '?'
+    if (update.blocked) notice(`终端更新失败，已恢复 TUI ${short}。`, false)
+    else if (update.previous) notice(`已更新至 TUI ${short}。`, false)
+    let idleSince = performance.now()
+    function touched() { idleSince = performance.now() }
+    rl.input.on('keypress', touched)
+    rl.input.on('scroll', touched)
+    const check = setInterval(() => {
+      const { host, update: target } = versions.value
+      if (!target || target !== host || target === update.blocked || closed || rl.closed ||
+          loading || held || restore || submitted || view.offline || view.running || view.partial || view.queued ||
+          options.activity.busy || decision?.busy || rl.input.isPasting?.() || performance.now() - idleSince < 2000) return
+      const state = { draft: rl.line, cursor: rl.cursor, anchor: scroll.snapshot(), notices }
+      switching = update.request(target, state)
+      if (switching) rl.close()
+    }, 250)
+    rl.once('close', () => {
+      clearInterval(check)
+      rl.input.off('keypress', touched)
+      rl.input.off('scroll', touched)
+    })
+  }
   draw()
   return text => {
     if (closed) return

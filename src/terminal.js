@@ -1,4 +1,6 @@
 import { clearLine, clearScreenDown, createInterface, cursorTo, moveCursor } from 'node:readline'
+import { versionStatus } from './terminal-version.js'
+import { watchBriefs } from './terminal-notifications.js'
 import { timeline } from './timeline.js'
 import { screenInput } from './terminal-input.js'
 import { chatScreen, draftBreak, activityIndicator } from './terminal-screen.js'
@@ -21,6 +23,15 @@ const commands = new Map(Object.entries({
 }))
 
 async function execute(client, command, args, interactive = false, print = console.log) {
+  if (interactive && ['send', 'adopt', 'register', 'start'].includes(command)) {
+    const result = await client.call('terminalAction', { kind: command, ...commands.get(command)(...args) })
+    if (result?.status === 'pending') {
+      if (print === console.log) print('请在全屏终端按 Ctrl+G 核对并决定。')
+      return
+    }
+    if (result?.submissionId) return
+    return show(result, print)
+  }
   if (commands.has(command)) return show(await client.call(command, commands.get(command)(...args)), print)
   if (command === 'inbox') return show(await client.call('recent'), print)
   if (command === 'reply') {
@@ -29,7 +40,7 @@ async function execute(client, command, args, interactive = false, print = conso
     return
   }
   if (command === 'help') {
-    print([...commands.keys(), 'brief', 'status', 'inbox', 'reply', 'abort', 'help', 'quit'].map(c => '/' + c).join('  '))
+    print([...commands.keys(), 'brief', 'status', 'inbox', 'reply', 'abort', 'version', 'help', 'quit'].map(c => '/' + c).join('  '))
     return
   }
   if (command === 'abort') {
@@ -49,7 +60,7 @@ async function execute(client, command, args, interactive = false, print = conso
 function guardSubmission(rl, client) {
   function guard(_, key) {
     if (client.current || key?.meta || !['return', 'enter'].includes(key?.name)) return
-    if (rl.line.trim() !== '/quit') key.name = 'escape'
+    if (!['/quit', '/version'].includes(rl.line.trim())) key.name = 'escape'
   }
   rl.input.prependListener('keypress', guard)
   rl.once('close', () => rl.input.off('keypress', guard))
@@ -61,7 +72,7 @@ function redrawPrompt(rl) {
   if (process.env.TERM === 'dumb' && rl.terminal && rl.output) rl.output.write(rl.line)
 }
 
-async function readLines(client, rl, print) {
+async function readLines(client, rl, print, versions, activity) {
   // Pin each line to the connection at Enter, even while awaiting a prior call.
   const sources = []
   if ('current' in client) rl.on('line', () => sources.push(client.current))
@@ -69,15 +80,18 @@ async function readLines(client, rl, print) {
     const source = 'current' in client ? sources.shift() : client
     const line = (print ? input.replaceAll(draftBreak, '\n') : input).trim()
     if (line === '/quit') break
-    if (line && source) {
+    if (activity) activity.busy = true
+    if (line === '/version') (print ?? console.log)(await versions.describe())
+    else if (line && source) {
       const [command, ...args] = line.startsWith('/') ? line.slice(1).split(/\s+/) : ['ask', line]
       try { await execute(source, command, args, true, print) } catch (error) { (print ?? console.error)(error.message) }
     }
+    if (activity) activity.busy = false
     if (!print && process.stdin.isTTY && !rl.closed) redrawPrompt(rl)
   }
 }
 
-function observe(rl, conversation, inbox, paint) {
+function observe(rl, conversation, inbox, paint, client) {
   const userLabel = paint('user', '>')
   const nerukoLabel = paint('neruko', 'Neruko:')
   // Readline has echoed the submitted line and advanced one row. Only the
@@ -101,6 +115,18 @@ function observe(rl, conversation, inbox, paint) {
   function clearPrompt() {
     if (!rl.output) return
     if (dumb) return rl.output.write('\n')
+    if (rl.terminal && rl.getCursorPos().rows) {
+      // Let readline erase all wrapped rows and reset its vertical offset.
+      const { line, cursor } = rl
+      rl.line = ''
+      rl.cursor = 0
+      rl.setPrompt('')
+      rl.prompt(true)
+      rl.setPrompt(prompt)
+      rl.line = line
+      rl.cursor = cursor
+      return
+    }
     cursorTo(rl.output, 0)
     clearLine(rl.output, 0)
   }
@@ -145,15 +171,37 @@ function observe(rl, conversation, inbox, paint) {
   render(conversation.value)
   conversation.start(render)
   let pending = new Set(inbox.value.map(item => item.id))
+  let announced = []
+  watchBriefs(client, rl, (lines, rows, acknowledge) => {
+    if (!lines.length) return
+    announced = announced.concat(rows.map(row => row.reportId)).slice(-20)
+    clearPrompt()
+    console.log(lines.join('\n'))
+    redrawPrompt(rl)
+    acknowledge()
+  })
+  function notify(text) {
+    clearPrompt()
+    console.log(paint('warning', text))
+    redrawPrompt(rl)
+  }
   inbox.start(items => {
     if (rl.closed) return
-    const fresh = items.filter(item => !pending.has(item.id)).length
-    const changed = fresh || pending.size !== items.length
+    const fresh = items.filter(item => !pending.has(item.id))
+    const changed = pending.size !== items.length
     pending = new Set(items.map(item => item.id))
-    if (!changed) return
-    clearPrompt()
-    console.log(paint('warning', fresh ? `新增 ${fresh} 件待决，输入 /brief 查看。` : `还有 ${pending.size} 件待决。`))
-    redrawPrompt(rl)
+    if (!fresh.length) {
+      if (changed) notify(`还有 ${pending.size} 件待决。`)
+      return
+    }
+    // Inbox and notification snapshots for the same ask may arrive in either order.
+    function announce() {
+      if (rl.closed) return
+      const count = fresh.filter(item => !announced.includes(item.id)).length
+      if (count) notify(`新增 ${count} 件待决，输入 /brief 查看。`)
+    }
+    if (client?.watchNotifications) setImmediate(announce)
+    else announce()
   })
 }
 
@@ -207,7 +255,9 @@ function handleInterrupts(rl) {
   })
 }
 
-async function chat(client, getTheme, preview) {
+async function chat(client, getTheme, preview, update) {
+  const versions = versionStatus(client)
+  const activity = { busy: false }
   let conversation, inbox, actions, rl, input
   try {
     if (process.stdin.isTTY) {
@@ -230,12 +280,18 @@ async function chat(client, getTheme, preview) {
         actions = await client.watchActions()
         actions.decide = (id, approve) => client.decideAction(id, approve)
       }
-      input = screenInput(process.stdin)
-      rl = createInterface({ input, terminal: true, prompt: '' })
       if (client.history && conversation.value.before !== undefined) {
         conversation = timeline(conversation, client.history)
       }
-      print = chatScreen(rl, conversation, inbox, paint, header, theme, banner, actions)
+      const saved = update?.state
+      input = screenInput(process.stdin)
+      rl = createInterface({ input, terminal: true, prompt: '' })
+      if (saved) {
+        rl.line = saved.draft
+        rl.cursor = saved.cursor
+      }
+      print = chatScreen(rl, conversation, inbox, paint, header, theme, banner, actions, preview ? undefined : client,
+        { versions: preview ? undefined : versions, update, activity })
     } else {
       if (banner) console.log(paint('warning', banner))
       console.log(header(pending.length))
@@ -243,8 +299,8 @@ async function chat(client, getTheme, preview) {
       const redirected = 'current' in client && !process.stdout.isTTY
       const output = redirected ? (process.stderr.isTTY ? process.stderr : undefined) : process.stdout
       rl = createInterface({ input: process.stdin, output, terminal: redirected || process.stdout.isTTY })
-      if (!conversation) return await readLines(client, rl)
-      observe(rl, conversation, inbox, paint)
+      if (!conversation) return await readLines(client, rl, undefined, versions)
+      observe(rl, conversation, inbox, paint, preview ? undefined : client)
     }
     if ('current' in client) guardSubmission(rl, client)
     if (rl.terminal) handleInterrupts(rl)
@@ -252,8 +308,11 @@ async function chat(client, getTheme, preview) {
       if (error && 'current' in client) throw error
       throw Error('连接已断开，请重新运行 chat 重连。')
     })
-    await Promise.race([readLines(client, rl, print), disconnect])
+    const reading = readLines(client, rl, print, versions, activity)
+    update?.ready()
+    await Promise.race([reading, disconnect])
   } finally {
+    versions.stop()
     rl?.close()
     input?.dispose()
     if (rl) process.stdin.pause()
@@ -263,9 +322,9 @@ async function chat(client, getTheme, preview) {
   }
 }
 
-export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '') {
+export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '', update) {
   switch (command) {
-    case 'chat': return chat(client, getTheme, preview)
+    case 'chat': return chat(client, getTheme, preview, update)
     case 'report': return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(2).join(' ') }))
     case 'replies': return show(await client.call('replies', { lead: args[0] }))
     default: return execute(client, command, args)

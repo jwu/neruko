@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dispatchIntent, isStop, safeContext } from '../src/host/dispatch-intent.js'
+import { dispatchIntent, isStop, safeContext } from '../src/host/dispatch-intent.ts'
 
 const project = 'neruko-dev'
 const task = '修复终端表格错位'

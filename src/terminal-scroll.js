@@ -66,6 +66,17 @@ export function transcriptScroll() {
 
   return {
     reflow, layout, move,
+    snapshot() {
+      const mark = anchor()
+      if (mark) return { id: mark.id, offset: top - mark.row }
+    },
+    restore(saved) {
+      const mark = marks.find(item => item.id === saved.id)
+      if (!mark) return false
+      top = Math.max(0, mark.row + saved.offset)
+      pinned = true
+      return true
+    },
     get anchorId() { return anchor()?.id },
     get following() { return top === null },
     follow() { top = grab = null; pinned = false },

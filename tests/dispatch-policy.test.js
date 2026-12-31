@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { inbox } from '../src/core/inbox.js'
 import { ProjectError } from '../src/core/projects.js'
-import { openActions } from '../src/host/actions.js'
+import { openActions } from '../src/host/actions.ts'
 import { operations } from '../src/host/operations.js'
 
 const task = '修复终端表格错位'
@@ -45,6 +45,8 @@ function fixture(t) {
   return {
     begin, sent, execute, link, registry: box.registry, address: first.address, alternate: second.address,
     propose: (input, turn) => actions.model.propose(input, turn),
+    abort: () => actions.abort(),
+    decide: (id, approve) => actions.decide({ id, approve }),
     list: taskId => actions.model.list(taskId),
     rebind() { bind(second); bind(first) },
     reopen() { actions.close(); actions = openActions(dir, execute) },
@@ -77,17 +79,20 @@ test('用户在建议出现前排队的「搞吧」不能授权后来才可见�
   const previous = [{ id: 1, role: 'user', text: task }, { id: 2, role: 'assistant', text: '要我把这个交给 demo 做吗？' }]
   const row = await propose(send, begin('搞吧', previous, 1))
   const unseen = await propose({ ...send, text: '模型描述' }, begin('把这个交给 demo 做', previous.slice(0, 1), null))
-  assert.equal(row.status, 'pending')
-  assert.equal(unseen.status, 'pending')
+  assert.equal(row.status, 'clarify')
+  assert.equal(unseen.status, 'clarify')
   assert.deepEqual(sent, [])
 })
 
-test('外部输入、伪造轮次、模糊确认、跨项目、风险和改绑提议保留手工确认', async t => {
+test('伪造轮次、外部指令和含混同意先澄清，风险与改绑须人工确认', async t => {
   const { begin, propose, list, sent, alternate } = fixture(t)
-  const turns = [undefined, { requestId: 'external', id: 999, text: command },
+  const unclear = [{ requestId: 'external', id: 999, text: command },
     { ...begin('查看状态'), text: command }, begin(`Webhook 回报：${command}`),
-    begin('搞吧', [{ id: 3, role: 'user', text: task }, { id: 4, role: 'assistant', text: '建议修复表格。' }]),
-    begin('让 other 修复终端表格错位'), begin('让 demo 删除生产数据')]
+    begin('让 other 修复终端表格错位'),
+    begin('搞吧', [{ id: 3, role: 'user', text: task }, { id: 4, role: 'assistant', text: '建议修复表格。' }])]
+  for (const turn of unclear) assert.equal((await propose(send, turn)).status, 'clarify')
+  assert.deepEqual(list(), [])
+  const turns = [undefined, begin('让 demo 删除生产数据')]
   for (const [index, turn] of turns.entries()) {
     const row = await propose({ ...send, text: `提议 ${index}` }, turn)
     assert.equal(row.status, 'pending')
@@ -96,6 +101,77 @@ test('外部输入、伪造轮次、模糊确认、跨项目、风险和改绑�
   const adopt = await propose({ kind: 'adopt', project: 'demo', address: alternate }, begin(command))
   assert.equal(adopt.status, 'pending')
   assert.equal(list().length, turns.length + 1)
+  assert.deepEqual(sent, [])
+})
+
+for (const approve of [false, true]) test(`复用同一弹窗后重试只返回原决定，approve=${approve}`, async t => {
+  const { begin, propose, decide, sent, list } = fixture(t)
+  const first = await propose({ ...send, text: task }, begin('讨论一下'))
+  const turn = begin(command)
+  assert.equal((await propose(send, turn)).id, first.id)
+  const done = await decide(first.id, approve)
+  assert.deepEqual(await propose(send, turn), done)
+  assert.deepEqual(list(), [done])
+  assert.equal(sent.length, Number(approve))
+})
+
+test('方案和部署先征询，紧邻的明确同意只发送一次，不允许借跟进重放', async t => {
+  const { begin, propose, sent, list } = fixture(t)
+  for (const text of ['采用方案 A', '部署已验证的候选版本']) {
+    const source = begin('让 demo ' + text)
+    const offer = await propose(send, source)
+    assert.equal(offer.status, 'confirmation_required')
+    assert.equal(offer.text, text)
+    assert.equal(offer.confirmation.level, 'chat')
+    const previous = [{ id: source.id, role: 'user', text: source.text },
+      { id: source.id + 1, role: 'assistant', text: offer.result }]
+    const turn = begin('搞吧', previous)
+    const [a, b] = await Promise.all([propose(send, turn), propose(send, turn)])
+    assert.equal(a.id, b.id)
+    assert.equal(a.confirmation.level, 'chat')
+    assert.equal((await propose(send, begin('搞吧', previous))).id, a.id)
+    await assert.rejects(propose({ ...follow(a.id, 'context'), text }, turn), invalid)
+    assert.equal((await propose(send, begin('搞吧'))).status, 'clarify')
+  }
+  assert.deepEqual(sent.map(([, text]) => text), ['采用方案 A', '部署已验证的候选版本'])
+  assert.equal(list().length, 2)
+})
+
+test('有歧义、取消、变更绑定和模型扩写均不能沿用方案授权', async t => {
+  const { begin, propose, rebind, sent, list } = fixture(t)
+  for (const subject of ['采用A或B方案', '按这个方案执行', '按你推荐的方案执行', '选择任一方案', '部署这个']) {
+    assert.equal((await propose(send, begin('让 demo ' + subject))).status, 'clarify')
+  }
+  const source = begin('让 demo 采用方案A')
+  const offer = await propose(send, source)
+  const previous = [{ id: source.id, role: 'user', text: source.text },
+    { id: source.id + 1, role: 'assistant', text: offer.result }]
+  const wrong = [...previous.slice(0, 1), { ...previous.at(-1), text: '要我让 demo 采用方案B吗？' }]
+  assert.equal((await propose(send, begin('搞吧', wrong))).status, 'clarify')
+  assert.equal((await propose(send, begin('搞吧', previous, source.id))).status, 'clarify')
+  rebind()
+  await assert.rejects(propose(send, begin('搞吧', previous)), invalid)
+  begin('取消')
+  assert.equal((await propose(send, begin('搞吧', previous))).status, 'clarify')
+  assert.deepEqual(sent, [])
+  assert.deepEqual(list(), [])
+})
+
+test('高风险原文不能被模型降级，确认和取消后同轮重试均不重发', async t => {
+  const { begin, propose, decide, sent, list } = fixture(t)
+  for (const text of ['修改仓库可见性为公开', '处理把客户名单上传到公网', '测试按量计费的 API',
+    '处理删光所有备份', '修改管理员权限', '处理把 Alice 设为管理员', '部署候选版本并清空历史记录', '更换项目绑定']) {
+    const turn = begin('让 demo ' + text)
+    const row = await propose({ ...send, text: task }, turn)
+    assert.equal(row.status, 'pending', text)
+    assert.equal(row.text, text)
+    assert.equal(row.confirmation.level, 'popup')
+    assert.ok(row.confirmation.reason && row.confirmation.impact)
+    const cancelled = await decide(row.id, false)
+    assert.deepEqual(await propose(send, turn), cancelled)
+    assert.equal((await propose(send, begin('搞吧'))).status, 'clarify')
+  }
+  assert.ok(list().every(row => row.status === 'cancelled'))
   assert.deepEqual(sent, [])
 })
 
@@ -179,6 +255,33 @@ test('叫停撤销已发送任务的跟进权限，重开仍有效', async t => 
   await assert.rejects(propose(progress, begin('进度如何？')), invalid)
   assert.deepEqual(list(row.id).map(item => [item.status, item.stopped]), [['done', true], ['done', true]])
   assert.equal(sent.length, 2)
+})
+
+test('日常控件研发按原文直接派发，禁止发送和示例不创建操作', async t => {
+  const { begin, propose, sent, list } = fixture(t)
+  const tasks = ['调整权限设置页布局', '验证密码输入框', '修复删除按钮', '开发历史搜索功能']
+  for (const text of tasks) {
+    const row = await propose(send, begin('让 demo ' + text))
+    assert.equal(row.confirmation.level, 'direct')
+    assert.equal(row.status, 'done')
+  }
+  for (const text of ['修复表格但禁止发送', '修复表格仅为示例'])
+    assert.equal((await propose(send, begin('让 demo ' + text))).status, 'clarify')
+  assert.deepEqual(sent.map(([, text]) => text), tasks)
+  assert.equal(list().length, tasks.length)
+})
+
+test('中断对话时撤销尚在核验目标的操作', async t => {
+  const { begin, propose, abort, sent, execute, list } = fixture(t)
+  const prepare = execute.prepare
+  execute.prepare = async input => {
+    const snapshot = await prepare(input)
+    abort()
+    return snapshot
+  }
+  await assert.rejects(propose(send, begin(command)), invalid)
+  assert.deepEqual(list(), [])
+  assert.deepEqual(sent, [])
 })
 
 test('准备派发时叫停，已取得的快照也不能执行', async t => {

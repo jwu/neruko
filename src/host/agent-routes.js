@@ -24,7 +24,7 @@ export function agentRoutes(registry, link, herdr) {
     if (!peer || peer.project !== project) throw new ProjectError('直连已断开或项目不符，请重新发现并核对地址')
     return peer
   }
-  function adopt({ project, address }) {
+  function destination({ project, address }) {
     if (address === undefined) {
       const target = registry.get(project)
       const matches = peers().filter(peer => peer.project === project &&
@@ -32,6 +32,10 @@ export function agentRoutes(registry, link, herdr) {
       if (matches.length !== 1) throw new ProjectError('没有唯一匹配的直连，请用 /discover 核对后指定地址')
       address = matches[0].address
     }
+    return address
+  }
+  function adopt({ project, address }) {
+    address = destination({ project, address })
     if (!direct(address)) return herdr('adopt', { project, address })
     const peer = match(project, address)
     const existing = registry.list().find(row => row.name === project)
@@ -62,5 +66,5 @@ export function agentRoutes(registry, link, herdr) {
     const result = registry.review(snapshot, match(project, address), true)
     return kind === 'send' ? link.send(address, text) : result
   }
-  return { discover, adopt, contact, prepare, confirm }
+  return { discover, adopt, destination, contact, prepare, confirm }
 }

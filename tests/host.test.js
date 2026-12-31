@@ -13,7 +13,7 @@ import { createModels } from '@earendil-works/pi-ai'
 import { createRegistry, Harness, UserEntry } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { channel, connect, endpoint, observe } from '../src/local.js'
-import { createClient } from '../src/client.js'
+import { createClient } from '../src/client.ts'
 import { observeClient } from '../src/reconnect.js'
 import { inbox } from '../src/core/inbox.js'
 
@@ -337,10 +337,12 @@ test('数据目录软链改指后，旧 Host 仍在原写锁目录打开对话',
 })
 
 test('SDK 不加载 Node 或运行时，终端只依赖终端库', () => {
-  const source = name => readFileSync(new URL(`../src/${name}.js`, import.meta.url), 'utf8')
-  assert.doesNotMatch(source('client'), /\bimport\b/)
+  const source = (name, extension = 'js') => readFileSync(new URL(`../src/${name}.${extension}`, import.meta.url), 'utf8')
+  for (const name of ['client', 'protocol']) {
+    assert.doesNotMatch(source(name, 'ts'), /\bimport\b(?!\s+type\s+\{)/)
+  }
   assert.doesNotMatch(source('reconnect'), /\bimport\b/)
   assert.doesNotMatch(source('timeline'), /\bimport\b/)
-  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/(?:timeline|terminal-(?:screen|input))\.js)\1)/)
-  assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!(?:string-width|\.\/terminal-(?:avatar|highlight|scroll|input|decision)\.js)\1)/)
+  assert.doesNotMatch(source('terminal'), /(?:from\s*|import\s*\()(['"])(?!(?:node:readline|\.\/(?:timeline|terminal-(?:screen|input|notifications|version))\.js)\1)/)
+  assert.doesNotMatch(source('terminal-screen'), /(?:from\s*|import\s*\()(['"])(?!(?:string-width|\.\/terminal-(?:avatar|highlight|scroll|input|decision|notifications)\.js)\1)/)
 })

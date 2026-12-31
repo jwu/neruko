@@ -41,12 +41,20 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   assert.equal(before.at(-1), '> 继续核对')
   actions.update([row])
   await setImmediate()
-  const lines = rows.map(plain)
+  const lines = rows.map((line, i) => {
+    // A tall popup can overpaint an existing chat row at an absolute column.
+    const overlay = /^(.*)\x1b\[(\d+)G(.*)$/.exec(line)
+    if (!overlay) return plain(line)
+    assert.equal(plain(overlay[1]), before[i])
+    return ' '.repeat(Number(overlay[2]) - 1) + plain(overlay[3])
+  })
   assert.equal(lines.length, output.rows)
   for (const line of lines) assert.ok(width(line) <= columns, line)
   const top = lines.findIndex(line => /╭.*╮/.test(line))
   const bottom = lines.findIndex(line => /╰.*╯/.test(line))
-  assert.ok(top > before.indexOf('Neruko: 已找到项目。') && bottom > top, lines.join('\n'))
+  const chat = before.indexOf('Neruko: 已找到项目。')
+  assert.ok(plain(rows[chat]).startsWith(before[chat]))
+  assert.ok(top >= 0 && bottom > top, lines.join('\n'))
   assert.deepEqual(lines.slice(0, top), before.slice(0, top))
   assert.equal(lines.at(-1), before.at(-1))
   const panel = lines.slice(top, bottom + 1)
@@ -67,7 +75,45 @@ async function popup(t, row, columns, colors = themes['one-dark']) {
   }
   assert.equal(actions.decide.mock.callCount(), 0)
   assert.equal(rl.line, '继续核对')
-  return { text, raw }
+  return { text, raw, input, rows, actions }
+}
+
+for (const [row, reason, impact] of [
+  [adopt, '更换绑定', '后续任务将交给新会话'],
+  [send, '破坏性操作', '可能删除已有文件'],
+  [send, '修改权限', '可能扩大可访问范围'],
+  [send, '敏感信息外发', '接收方将看到私密内容'],
+  [send, '收费操作', '可能产生额外费用'],
+]) {
+  test(`AUTH-07 首屏优先显示${reason}的原因和影响，保留目标和操作说明`, async t => {
+    const confirmation = { level: 'popup', reason, impact }
+    const { text } = await popup(t, { ...row, confirmation }, 40)
+    const why = text.indexOf(`原因  ${reason}`), effect = text.indexOf(`影响  ${impact}`)
+    assert.ok(why >= 0 && why < effect && effect < text.indexOf(target.project), text)
+    for (const value of [target.address, target.machine, target.cwd]) assert.ok(text.includes(value), value)
+    if (row.previous) {
+      for (const value of [previous.address, previous.machine, previous.cwd]) assert.ok(text.includes(value), value)
+    } else {
+      assert.match(text, /发送，无法撤回/)
+    }
+  })
+}
+
+for (const [key, approve] of [['\r', true], ['\x1b[27u', false]]) {
+  test(`AUTH-07 长文中间页可以${approve ? '确认' : '取消'}，只提交请求编号和决定`, async t => {
+    const confirmation = { level: 'popup', reason: '收费操作', impact: '可能产生额外费用' }
+    const row = { ...send, text: '请复核。\n'.repeat(60), confirmation }
+    const { text, input, rows, actions } = await popup(t, row, 40)
+    assert.match(text, /操作确认 1\//)
+    assert.ok(text.includes(confirmation.impact))
+    input.write('\x1b[6~')
+    await setImmediate()
+    assert.match(plain(rows.join('\n')), /操作确认 2\/[3-9]/)
+    actions.decide.mock.mockImplementation((id, accepted) => ({ id, status: accepted ? 'done' : 'cancelled' }))
+    input.write(key)
+    await setImmediate()
+    assert.deepEqual(actions.decide.mock.calls.map(call => call.arguments), [[row.id, approve]])
+  })
 }
 
 for (const columns of [80, 40]) {

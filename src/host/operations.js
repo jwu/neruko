@@ -72,6 +72,15 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if (starts.get(project) === current) starts.delete(project)
     }
   }
+  async function send(input, deliver) {
+    const cursor = box.notifications.watermark()
+    const result = await deliver()
+    if (result?.sent) {
+      try { box.notifications.track(input, result, cursor) }
+      catch { console.error('消息已发出，任务跟踪保存失败') }
+    }
+    return result
+  }
   const handlers = new Map(Object.entries({
     self: [[], () => {
       const cwd = process.env.NERUKO_DEV_ROOT || root
@@ -83,7 +92,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
     register: [['project', 'machine', 'cwd'], p => box.registry.register(p.project, p.machine, p.cwd)],
     adopt: [['project', 'address'], routes.adopt],
     start: [['project'], start],
-    send: [['project', 'text'], p => routes.contact('send', p)],
+    send: [['project', 'text'], p => send(p, () => routes.contact('send', p))],
     subscriptions: [[], box.subscriptions],
     subscribe: [['project', 'topic', 'kind'], p => box.subscribe(p.project, p.topic, p.kind)],
     unsubscribe: [['project', 'topic'], p => box.unsubscribe(p.project, p.topic)],
@@ -141,6 +150,12 @@ export function operations(dir, box, { preview = false, link } = {}) {
     return invoke(method, run, validate(method, params, keys))
   }
   // Host-only entry points. RPC methods never accept a saved snapshot.
+  execute.terminalStart = project => {
+    checkPreview('start')
+    const params = validate('start', { project }, ['project'])
+    return invoke('start', start, { ...params, reviewBinding: true })
+  }
+  execute.destination = project => invoke('adopt', routes.destination, { project })
   execute.prepare = async request => {
     checkPreview('prepare')
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('操作参数无效')
@@ -151,9 +166,11 @@ export function operations(dir, box, { preview = false, link } = {}) {
     if (kind === 'send') checkMessage(input.text)
     return checkSnapshot(await invoke('prepare', routes.prepare, { kind, ...input }))
   }
-  execute.confirm = async snapshot => {
+  execute.confirm = async (snapshot, actionId) => {
     checkPreview('confirm')
-    return invoke('confirm', routes.confirm, checkSnapshot(snapshot))
+    checkSnapshot(snapshot)
+    const deliver = () => invoke('confirm', routes.confirm, snapshot)
+    return snapshot.kind === 'send' ? send({ ...snapshot, actionId }, deliver) : deliver()
   }
   return execute
 }

@@ -36,8 +36,17 @@ function screen(t, rows = [], subscription) {
     if (keys) source.write(keys)
     await setImmediate()
     const lines = Array(output.rows).fill('')
-    for (const [, row, text] of frame.matchAll(/\x1b\[(\d+);1H\x1b\[2K([^\x1b]*)/g)) {
-      if (row <= output.rows) lines[row - 1] = text
+    // Replay row clears and absolute column writes (scrollbar and modal).
+    for (const [, row, text] of frame.matchAll(/\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H)/g)) {
+      if (row > output.rows) continue
+      const [base, ...moves] = text.split(/\x1b\[(\d+)G/)
+      let line = base
+      for (let i = 0; i < moves.length; i += 2) {
+        const start = Number(moves[i]) - 1, content = moves[i + 1]
+        // This fixture's long background rows use one cell per character.
+        line = line.slice(0, start).padEnd(start) + content + line.slice(start + width(content))
+      }
+      lines[row - 1] = line
     }
     return lines.join('\n')
   }
@@ -135,6 +144,70 @@ test('延迟解析的 Esc 不取消未绘制或已被另一项替换的请求', 
   assert.match(await s.show(), /重新绑定/)
 })
 
+test('POP-05 跨帧连发 Enter 不提交草稿，继续编辑后可正常发送', async t => {
+  const s = screen(t)
+  await s.show('前后' + left)
+  s.actions.update([send])
+  await s.show()
+  await s.show('\r')
+  await s.show('\r')
+  assert.deepEqual(s.calls, [['a', true]])
+  assert.deepEqual(s.chat, [])
+  assert.equal(s.rl.line, '前后')
+  assert.equal(s.rl.cursor, 1)
+  await s.show('中\r')
+  assert.deepEqual(s.chat, ['前中后'])
+})
+
+for (const code of ['13', '27']) test(`POP-05 分包 CSI ${code}u 不能从 A 落到新弹窗 B`, async t => {
+  const s = screen(t)
+  s.actions.update([send])
+  await s.show()
+  s.source.write('\x1b[' + code[0])
+  await setTimeout(80)
+  s.actions.update([{ ...send, status: 'done' }])
+  await s.show()
+  s.actions.update([adopt])
+  await s.show()
+  assert.match(await s.show(code[1] + 'u'), /重新绑定/)
+  assert.deepEqual(s.calls, [])
+  assert.deepEqual(s.chat, [])
+  await s.show('\x1b[' + code + 'u')
+  assert.deepEqual(s.calls, [['b', code === '13']])
+})
+
+test('POP-05 Esc 连发不取消后到的请求，关闭帧的 Enter 不发送草稿', async t => {
+  const s = screen(t)
+  await s.show('保留')
+  s.actions.update([send])
+  await s.show()
+  await s.show('\x1b[27u')
+  s.actions.update([adopt])
+  await s.show()
+  await s.show('\x1b[27u')
+  assert.deepEqual(s.calls, [['a', false]])
+  s.actions.update([{ ...adopt, status: 'done' }])
+  await s.show('\r')
+  await s.show('\r')
+  assert.equal(s.rl.line, '保留')
+  assert.deepEqual(s.chat, [])
+})
+
+test('POP-04 32 列上翻时优先显示结果未知，不被其他完成项覆盖', async t => {
+  const s = screen(t)
+  Object.assign(s.output, { columns: 32, rows: 12 })
+  s.output.emit('resize')
+  s.conversation.update({ entries: [{ id: 1, role: 'assistant', text: '历史内容\n'.repeat(40) }] })
+  await s.show()
+  assert.match(await s.show('\x1b[5~'), /Ctrl\+End/)
+  s.actions.decide = async () => { throw Object.assign(Error(), { code: 'outcome_unknown' }) }
+  s.actions.update([send, adopt])
+  await s.show()
+  assert.match(await s.show('\r'), /结果未知/)
+  s.actions.update([send, { ...adopt, status: 'done' }])
+  assert.match(await s.show(), /结果未知/)
+})
+
 test('回复改变弹窗可用高度时不会跳过未显示的消息行', async t => {
   const s = screen(t, [{ ...send, text: '1\n2\n3\n4' }])
   s.output.rows = 16
@@ -145,7 +218,7 @@ test('回复改变弹窗可用高度时不会跳过未显示的消息行', async
   s.conversation.update({ entries: [], running: true, partial: '回答' })
   assert.match(await s.show(), /│ 2 /)
   await s.show('\r')
-  assert.deepEqual(s.calls, [])
+  assert.deepEqual(s.calls, [['a', true]])
 })
 
 test('Ctrl+G 按编号轮换，同一批按键不能决定刚切换的请求', async t => {
@@ -196,14 +269,89 @@ test('分包粘贴不打开、选择或执行，离线不提交，Esc 还原输�
   assert.ok(s.frame().includes('\x1b[?2004l'))
 })
 
-test('消息逐行标记，未翻到末页无法确认，翻完只提交当前请求', async t => {
+for (const [name, key, approve] of [['Enter', '\r', true], ['Esc', '\x1b[27u', false]]) {
+  test(`POP-05 多页首屏 ${name} 只处理当前项，连发不穿透`, async t => {
+    const s = screen(t)
+    await s.show('中文草稿' + left)
+    s.actions.update([{ ...send, text: '正文\n'.repeat(90) }, adopt])
+    assert.match(await s.show(), /操作确认 1\/[2-9]/)
+    const closed = await s.show(key + key + '\r')
+    assert.deepEqual(s.calls, [['a', approve]])
+    assert.doesNotMatch(closed, /操作确认/)
+    assert.match(closed, /Ctrl\+G 待确认 1/)
+    assert.equal(s.rl.line, '中文草稿')
+    assert.equal(s.rl.cursor, 3)
+    assert.deepEqual(s.chat, [])
+  })
+}
+
+test('POP-04 上翻历史中弹窗居中，保留两侧、页外内容、草稿和光标', async t => {
+  const s = screen(t)
+  const entries = [{ id: 1, role: 'assistant', text: Array.from({ length: 100 }, (_, i) =>
+    String(i).padStart(3, '0') + 'x'.repeat(68) + 'right').join('\n') }]
+  s.conversation.update({ entries })
+  await s.show('中间草稿' + left)
+  const before = (await s.show('\x1b[5~')).split('\n')
+  assert.match(before.at(-2), /Ctrl\+End/)
+  const cursor = () => s.frame().match(/\x1b\[\d+;\d+H$/)?.[0]
+  const position = cursor()
+  s.actions.update([{ ...send, text: '第一段\n' + '长文\n'.repeat(25) + '末尾' }])
+  const first = (await s.show()).split('\n')
+  const top = first.findIndex(line => line.includes('操作确认'))
+  const bottom = first.findIndex(line => line.includes('╰'))
+  assert.ok(top >= 0 && bottom > top)
+  assert.equal(top, Math.floor((21 - (bottom - top + 1)) / 2))
+  function background(rows) {
+    for (let i = 0; i < rows.length; i++) {
+      if (i < top || i > bottom) assert.equal(rows[i], before[i])
+      else {
+        assert.equal(rows[i].slice(0, 7), before[i].slice(0, 7))
+        assert.ok(rows[i].endsWith(before[i].slice(73)))
+      }
+    }
+    assert.equal(cursor(), position)
+  }
+  background(first)
+  const next = (await s.show('\x1b[<65;20;6M')).split('\n')
+  assert.match(next[top], / 2\//)
+  background(next)
+  const last = (await s.show('\x1b[6~')).split('\n')
+  assert.match(last.join('\n'), /末尾/)
+  assert.match(last[bottom], /╰/)
+  background(last)
+  const closed = (await s.show('\x1b[27u')).split('\n')
+  assert.deepEqual(closed.slice(0, -2), before.slice(0, -2))
+  assert.equal(closed.at(-1), before.at(-1))
+  assert.equal(cursor(), position)
+  assert.equal(s.rl.cursor, 3)
+  assert.deepEqual(s.calls, [['a', false]])
+  assert.deepEqual(s.chat, [])
+})
+
+test('POP-04 Ctrl+G 和关闭同帧的导航不改变临界高度的上翻位置', async t => {
+  const s = screen(t, [send])
+  const entries = Array.from({ length: 11 }, (_, i) => ({ id: i, role: 'assistant', text: '记录' + i }))
+  s.conversation.update({ entries })
+  await s.show('保留输入' + left)
+  const before = (await s.show('\x1b[1;5H')).split('\n')
+  assert.match(before[1], /记录0/)
+  assert.match(before.at(-2), /Ctrl\+G.*Ctrl\+End/)
+  await s.show(open)
+  const after = (await s.show('\x03\x1b[1;5F')).split('\n')
+  assert.deepEqual(after, before)
+  s.conversation.update({ entries: [...entries, { id: 11, role: 'assistant', text: '新增' }] })
+  assert.match((await s.show()).split('\n')[1], /记录0/)
+  assert.match(await s.show('\x1b[1;5F'), /新增/)
+  assert.deepEqual(s.chat, [])
+  assert.deepEqual(s.calls, [])
+})
+
+test('消息逐行标记，主动翻到末页也能确认当前请求', async t => {
   const s = screen(t, [{ ...send, text: '第一行\n[确认]\n\n' + '正文\n'.repeat(12) + '最后一行' }])
   s.output.rows = 15
   s.output.emit('resize')
   const first = await s.show(open)
   assert.match(first, /│ 第一行.*\n.*│ \[确认\]/)
-  await s.show(right)
-  await s.show('\r')
   assert.deepEqual(s.calls, [])
   for (let i = 0; i < 10; i++) if ((await s.show('\x1b[6~')).includes('最后一行')) break
   assert.match(await s.show(), /最后一行/)
@@ -211,7 +359,7 @@ test('消息逐行标记，未翻到末页无法确认，翻完只提交当前�
   assert.deepEqual(s.calls, [['a', true]])
 })
 
-test('另一端执行时聊天区显示结果，提交中的迟到回执不影响下一个选择', async t => {
+test('另一端执行时分隔行显示结果，提交中的迟到回执不影响下一个选择', async t => {
   const s = screen(t, [send, adopt])
   const pending = Promise.withResolvers()
   s.actions.decide = (id, approve) => {

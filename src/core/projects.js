@@ -159,7 +159,7 @@ export function projects(db, run) {
       return { address, sent: true }
     throw Object.assign(new ProjectError('Herdr 投递结果未知，请先核对再发送'), { code: 'outcome_unknown' })
   }
-  function lead(name, message) {
+  function lead(name, message, reviewBinding = false) {
     const p = binding(name)
     if (!p) throw new ProjectError('项目未登记')
     if (p.address && !validAddress(p.address)) throw new ProjectError('项目绑定已改变，请重新核对')
@@ -187,6 +187,11 @@ export function projects(db, run) {
     if (position.machine !== p.machine || position.cwd !== p.cwd)
       throw new ProjectError(`启动位置与登记不符，未绑定 ${started.address}，请核对实际进程`)
     const session = { ...position, address: started.address, createdMs: createdTime(started.created_ms) }
+    if (reviewBinding) {
+      if (binding(name)?.bindingVersion !== p.bindingVersion)
+        throw new ProjectError(`项目绑定已改变，未绑定 ${started.address}，请核对实际进程`)
+      return { ...session, needsBinding: true }
+    }
     return { ...bind(name, session, p, `项目绑定已改变，未绑定 ${started.address}，请核对实际进程`) }
   }
   function self(cwd) {

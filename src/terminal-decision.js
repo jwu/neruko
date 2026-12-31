@@ -16,7 +16,12 @@ function details(row, columns, wrap) {
   const send = row.kind === 'send', old = row.previous
   const question = send ? `发送消息给 ${project}（${address}）？`
     : `${old ? '重新绑定' : '绑定'} ${project} 到 ${address}？`
-  const lines = [question, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`]
+  const lines = []
+  const confirmation = row.confirmation
+  if (confirmation?.level === 'popup') {
+    lines.push(`原因  ${safe(confirmation.reason)}`, `影响  ${safe(confirmation.impact)}`)
+  }
+  lines.push(question, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`)
   if (send) lines.push('确认后立即发送，无法撤回。')
   else if (old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
     `原位置  ${safe(old.machine)} · ${safe(old.cwd)}`, '替换原绑定后，消息将发往新目标。')
@@ -33,7 +38,9 @@ function details(row, columns, wrap) {
 
 const confirmLabel = '[ 确认 Enter ]', cancelLabel = '[ 取消 Esc ]'
 
-export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
+export function terminalDecision(actions, refresh, wrap, fit, paint) {
+  let receipt = '', repeatKey, repeatUntil = 0
+  const warnings = new Map()
   let rows = [], current, page = 0, shown, offline = false, closing = false
   let body, bodyWidth, pages, capacity
   const submitting = new Set()
@@ -41,7 +48,9 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
 
   function report(row) {
     if (!pending(row) && states.get(row.id) !== row.status) {
-      notice(`${title(row)} ${safe(row.project)} → ${safe(row.address)} ${stateLabel(row)}${row.result ? ' ' + safe(row.result) : ''}`)
+      receipt = `${stateLabel(row)} ${safe(row.project)} → ${safe(row.address)}${row.result ? ' ' + safe(row.result) : ''}`
+      if (row.status === 'unknown' || row.status === 'failed') warnings.set(row.id, receipt)
+      else warnings.delete(row.id)
     }
     states.set(row.id, row.status)
   }
@@ -89,8 +98,8 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
     } catch (cause) {
       const latest = rows.find(item => item.id === row.id)
       if (cause?.code === 'outcome_unknown' && (!latest || pending(latest) || latest.status === 'running'))
-        notice(`${title(row)} ${safe(row.project)} 结果未知，请先核对，勿重复操作`)
-      else if (latest && pending(latest)) notice(`${title(row)} ${safe(row.project)} 提交失败，请重新核对`)
+        warnings.set(row.id, `结果未知，请先核对，勿重复操作 · ${title(row)} ${safe(row.project)}`)
+      else if (latest && pending(latest)) warnings.set(row.id, `提交失败，请重新核对 · ${title(row)} ${safe(row.project)}`)
     } finally {
       submitting.delete(row.id)
       if (current?.id === row.id) select(undefined)
@@ -98,7 +107,27 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
     }
   }
 
+  function turn(direction) {
+    if (shown === undefined || pages < 2) return
+    page = Math.max(0, Math.min(shown + direction, pages - 1))
+    if (page !== shown) {
+      shown = undefined
+      refresh()
+    }
+  }
+
   function key(sequence) {
+    const enter = ['\r', '\n', '\x1b[13u'].includes(sequence)
+    const escape = sequence === '\x1b' || sequence === '\x1b[27u'
+    // Legacy terminals don't report key release. Swallow a continued burst
+    // across the closing frame until a different key or a pause.
+    const repeated = (enter || escape) && repeatKey === enter && performance.now() < repeatUntil
+    if (!enter && !escape) repeatKey = undefined
+    else if (repeated || closing || (current && (shown === page || submitting.has(current.id)))) {
+      repeatKey = enter
+      repeatUntil = performance.now() + 650
+      if (repeated) return true
+    }
     if (sequence === '\x07' || sequence === '\x1b[103;5u') {
       const queue = rows.filter(pending)
       const index = queue.findIndex(row => row.id === current?.id)
@@ -107,13 +136,10 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
     else if (!current) return false
     else if (sequence === '\x03' || sequence === '\x1b[99;5u') select(undefined)
     else if (sequence === '\x1b[5~' || sequence === '\x1b[6~') {
-      if (shown !== undefined) page = shown + (sequence === '\x1b[5~' ? -1 : 1)
-      shown = undefined
-    } else if (['\x1b', '\x1b[27u', '\r', '\n', '\x1b[13u'].includes(sequence)) {
-      const approve = sequence !== '\x1b' && sequence !== '\x1b[27u'
-      if (!approve && (offline || submitting.has(current.id))) select(undefined)
-      else if (shown === page && !offline && !submitting.has(current.id) && (!approve || page === pages - 1))
-        decide(current, approve)
+      turn(sequence === '\x1b[5~' ? -1 : 1)
+    } else if (enter || escape) {
+      if (!enter && (offline || submitting.has(current.id))) select(undefined)
+      else if (shown === page && !offline && !submitting.has(current.id)) decide(current, enter)
     } else if (!['\x1b[D', '\x1b[C', '\x1b[A', '\x1b[B', '\t'].includes(sequence)) {
       // Ignore newlines from pasted text until the next actual frame.
       shown = undefined
@@ -152,27 +178,36 @@ export function terminalDecision(actions, refresh, notice, wrap, fit, paint) {
     const state = offline ? '离线' : busy ? '提交中' : '操作确认'
     const label = fit(` ${state}${pages > 1 ? ` ${page + 1}/${pages}` : ''} `, frame - 3)
     const border = text => paint('info', text)
-    const pad = ' '.repeat(Math.floor((columns - frame) / 2))
+    const column = Math.floor((columns - frame) / 2)
     const edge = border('│')
-    const popup = [pad + border('╭─' + label + '─'.repeat(frame - width(label) - 3) + '╮')]
+    const popup = [border('╭─' + label + '─'.repeat(frame - width(label) - 3) + '╮')]
     function line(text, center = false) {
       const space = frame - 2 - width(text)
       const left = center ? Math.floor(space / 2) : inset
-      popup.push(pad + edge + ' '.repeat(left) + text + ' '.repeat(space - left) + edge)
+      popup.push(edge + ' '.repeat(left) + text + ' '.repeat(space - left) + edge)
     }
     const visible = body.slice(page * size, (page + 1) * size)
     for (const text of visible) line(text)
-    if (visible.length < size) line('')
+    const height = Math.min(size, body.length + 1)
+    for (let i = visible.length; i < height; i++) line('')
     for (const text of footer) line(text, true)
-    popup.push(pad + border('╰' + '─'.repeat(frame - 2) + '╯'))
+    popup.push(border('╰' + '─'.repeat(frame - 2) + '╯'))
     const top = Math.floor((room - popup.length) / 2)
-    lines.splice(top, popup.length, ...popup)
+    // Keep the original row, including its colors, wide characters and scrollbar.
+    // Absolute column addressing overpaints only the rectangle inside the frame.
+    for (const [i, text] of popup.entries()) {
+      const base = lines[top + i]
+      lines[top + i] = (base ? base + `\x1b[${column + 1}G` : ' '.repeat(column)) + text
+    }
     if (!offline && !busy) shown = page
   }
 
   return {
-    key, overlay,
+    key, overlay, turn,
+    get warning() { return current ? '' : warnings.values().next().value },
+    get receipt() { return current || warnings.size ? '' : receipt },
     get active() { return Boolean(current) },
+    get busy() { return Boolean(current || closing || submitting.size) },
     get escapeTarget() { return (shown === page || offline || submitting.has(current?.id)) && current },
     get hint() {
       const count = rows.filter(pending).length

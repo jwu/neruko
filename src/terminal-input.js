@@ -49,7 +49,7 @@ export function guardDecisionKeys(rl, decision, draftBreak) {
     const sequence = key.sequence
     if (key.name === 'paste-start' || key.name === 'paste-end') {
       pasting = key.name === 'paste-start'
-    } else if (pasting) {
+    } else if (pasting || (rl.input.restoring && (sequence === '\r' || sequence === '\n'))) {
       if (!handle('paste')) {
         if (sequence === '\r' || sequence === '\n') rl.write(draftBreak)
         else if (text && !/[\x00-\x1f\x7f-\x9f]/.test(text)) return
@@ -59,9 +59,11 @@ export function guardDecisionKeys(rl, decision, draftBreak) {
   }
   // A bare Esc is ambiguous until the terminal's escape sequence timeout.
   // Associate it with the displayed request at arrival, before any redraw.
+  rl.input.isPasting = () => pasting
   rl.input.escapeTarget = () => !pasting && decision.escapeTarget
   rl.input.prependListener('keypress', guard)
   rl.once('close', () => {
+    delete rl.input.isPasting
     delete rl.input.escapeTarget
     rl.input.off('keypress', guard)
   })
@@ -88,7 +90,11 @@ export function screenInput(source) {
     transform(chunk, encoding, done) {
       // Match ASCII controls without decoding split UTF-8 characters.
       clearTimeout(timer)
-      const text = pending + chunk.toString('latin1')
+      let text = pending + chunk.toString('latin1')
+      const continued = pending.length
+      // Kitty Enter and Esc may straddle a redraw or even a replacement dialog.
+      if (continued && input.escapeTarget && escapeTarget !== input.escapeTarget())
+        text = text.replace(/^\x1b\[(?:13|27)u/, '')
       pending = ''
       let start = 0
       // A control byte can interrupt an incomplete report. Keep the byte.
@@ -116,12 +122,15 @@ export function screenInput(source) {
         if (escape >= 0 && graphicsPrefix.startsWith(tail.slice(escape))) {
           pending = tail.slice(escape)
         } else {
-          pending = tail.match(/\x1b\[(?:<[\d;]{0,32}|[1478](?:;[56]?)?)?$/)?.[0] ?? ''
+          pending = tail.match(/\x1b\[(?:<[\d;]{0,32}|13|27?|[1478](?:;[56]?)?)?$/)?.[0] ?? ''
         }
         send(tail.slice(0, tail.length - pending.length))
       }
-      escapeTarget = pending === '\x1b' && input.escapeTarget?.()
-      if (pending && !pending.startsWith('\x1b[<')) timer = setTimeout(flush, isReport() ? 250 : 50)
+      if (!continued || pending.length !== text.length) escapeTarget = input.escapeTarget?.()
+      // Keep incomplete decision keys here, not in readline's independent
+      // escape parser, so even a slow suffix is checked against the original row.
+      const decisionPrefix = input.escapeTarget && /^\x1b\[(?:13?|27?)?$/.test(pending)
+      if (pending && !decisionPrefix && !pending.startsWith('\x1b[<')) timer = setTimeout(flush, isReport() ? 250 : 50)
       done()
     },
     flush(done) {

@@ -6,6 +6,7 @@ import { localHost } from './local.js'
 import { terminalSession } from './terminal-session.js'
 import { terminalTheme } from './terminal-settings.js'
 import { runTerminal } from './terminal.js'
+import { receiveUpdate, superviseTerminal, terminalChild, terminalHome } from './terminal-update.js'
 
 // Fork only before any user operation. A lost reply must never replay a send.
 function launch() {
@@ -46,6 +47,12 @@ async function main() {
   }
   const dir = process.env.NERUKO_HOME ?? defaultHome
   if (!dir.trim()) throw Error('NERUKO_HOME 不能为空')
+  if (command === 'chat' && terminalChild(args)) {
+    const update = await receiveUpdate()
+    const host = localHost(dir)
+    const session = await terminalSession(onState => host.observe(onState))
+    return runTerminal(session, command, args.slice(1), () => terminalTheme(dir), '', update)
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (command === 'host') {
     const { runHost } = await import('./host/server.js')
@@ -55,7 +62,8 @@ async function main() {
     const { runSource } = await import('./host/sources.js')
     return runSource(dir, command, args[0])
   }
-  const host = localHost(dir)
+  const home = command === 'chat' && terminalHome(dir)
+  const host = localHost(home?.path ?? dir)
   const client = await open(host, command)
   try {
     if (command === 'stop') {
@@ -63,7 +71,10 @@ async function main() {
       console.log('已请求停止 Host')
       return
     }
-    if (command === 'chat') await client.call('attach')
+    if (command === 'chat') {
+      await client.call('attach')
+      if (home) return superviseTerminal(args, home)
+    }
     const session = command === 'chat' && process.stdin.isTTY
       ? await terminalSession(onState => host.observe(onState, client))
       : client

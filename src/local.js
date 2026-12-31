@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { createClient } from './client.js'
+import { createClient } from './client.ts'
 import { observeClient } from './reconnect.js'
 
 // Keep the socket inside a directory that only this OS user can traverse.

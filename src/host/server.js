@@ -28,7 +28,7 @@ function servePeer(socket, host, lifecycle) {
     if (method === 'unwatch') return release(id)
     if (!params || typeof params !== 'object' || Array.isArray(params) || subscriptions.has(id))
       return transport.close()
-    if (method === 'watchConversation' || method === 'watchInbox' || method === 'watchActions') {
+    if (method === 'watchConversation' || method === 'watchInbox' || method === 'watchActions' || method === 'watchNotifications') {
       const sub = {}
       subscriptions.set(id, sub)
       const active = () => subscriptions.get(id) === sub

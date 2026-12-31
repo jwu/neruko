@@ -21,7 +21,7 @@ try {
     case 'confirm': result = registry.review(workerData.snapshot, null, true); break
     case 'discover': result = registry.discover(address); break
     case 'adopt': result = registry.adopt(project, address); break
-    case 'start': result = registry.lead(project); break
+    case 'start': result = registry.lead(project, undefined, workerData.reviewBinding); break
     case 'send': result = registry.lead(project, text); break
     default: throw Error()
   }

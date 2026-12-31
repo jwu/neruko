@@ -50,7 +50,7 @@ async function terminal(t, initial = {}, dir = temp(t), options = {}) {
     watchInbox: async () => inbox,
     async submit({ text }) { calls.push(text); return { submissionId: 'accepted' } },
     async wait() { calls.push('wait') },
-    async call(method) { calls.push(method) },
+    async call(method) { if (method === 'version') return { commit: null }; calls.push(method) },
   }
   let update, fail, stopped = 0
   const session = options.recover && await terminalSession(onState => {
@@ -88,8 +88,21 @@ for (const [mode, rows] of [['逐行', undefined], ['全屏', 16]]) {
     term.input.write('文\r/send demo 测试\r/quit\r')
     await term.done
     assert.deepEqual(term.calls, [])
-    assert.deepEqual(calls, ['提前中文后', ['send', { project: 'demo', text: '测试' }]])
+    assert.deepEqual(calls, ['提前中文后', ['terminalAction', { kind: 'send', project: 'demo', text: '测试' }]])
     assert.equal(term.stopped(), 1)
+  })
+
+  test(`${mode}离线可执行 /version，显示未知且不调用聊天`, async t => {
+    const term = await terminal(t, {}, temp(t), { recover: true, rows })
+    term.update({ status: 'disconnected' })
+    const log = t.mock.method(console, 'log', () => {})
+    term.input.write('/version\r')
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(rows ? term.output() : log.mock.calls.at(-1).arguments[0], /Host 未知/)
+    term.input.write('/quit\r')
+    await term.done
+    assert.deepEqual(term.calls, [])
   })
 
   test(`${mode}断线后可退出，离线命令不执行`, async t => {

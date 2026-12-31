@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { openActions } from '../src/host/actions.js'
+import { openActions } from '../src/host/actions.ts'
 import { runHost } from '../src/host/server.js'
 import { connect } from '../src/local.js'
 
@@ -120,6 +120,11 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 
   assert.equal(decisions.filter(r => r.value?.status === 'done').length, 1)
   assert.equal(decisions.filter(r => r.reason?.code === 'not_pending').length, 1)
   await t.waitFor(() => assert.equal(right.value.at(-1).status, 'done'))
+  const notifications = await a.watchNotifications()
+  const report = body => b.call('report', { lead: project, kind: 'info', body })
+  await report('已完成。')
+  await t.waitFor(() => assert.equal(notifications.value[0]?.taskId, message.id))
+  await a.ackNotifications([notifications.value[0].id])
   // A real user turn can authorize a task. Never forward the unrelated tool body.
   const { submissionId } = await a.submit({ text: '让 demo 修复聊天窗口缩放错位' })
   await a.wait(submissionId)
@@ -129,6 +134,9 @@ console.log(JSON.stringify(args[0] === 'ls' ? { terminals: [pi] } : args[0] === 
   assert.equal(sent.taskId, sent.id)
   assert.equal(sent.text, '修复聊天窗口缩放错位')
   assert.ok(sent.userEntry > 0)
+  await report(`[任务 ${sent.taskId}] 修复已完成。尚未部署。`)
+  await t.waitFor(() => assert.equal(notifications.value[0]?.taskId, sent.id))
+  assert.equal(notifications.value.length, 1)
   // Pause the second identity check, after the operation has already been claimed.
   writeFileSync(join(dir, 'hold'), '')
   const active = await a.submit({ text: '让 demo 检查历史滚动' })

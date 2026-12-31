@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createClient } from '../src/client.js'
+import { createClient } from '../src/client.ts'
 import { observeClient } from '../src/reconnect.js'
 import { connect, observe } from '../src/local.js'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs'

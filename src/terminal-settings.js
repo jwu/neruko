@@ -86,5 +86,10 @@ export function terminalTheme(dir) {
     return () => unwatchFile(file, reload)
   }
 
-  return { paint, watchColors, avatarDepth: settings.avatar && depth >= 4 ? depth : 0, logo: settings.logo, bubbles: settings.bubbles, mouse: settings.mouse, highlight: settings.highlight && depth >= 4 }
+  function scrollbarColor() {
+    const fg = settings.colors.fg
+    if (colorDepth >= 24 && settings.theme !== 'mono' && fg.startsWith('#')) return fg
+  }
+
+  return { paint, watchColors, scrollbarColor, avatarDepth: settings.avatar && depth >= 4 ? depth : 0, logo: settings.logo, bubbles: settings.bubbles, mouse: settings.mouse, highlight: settings.highlight && depth >= 4 }
 }

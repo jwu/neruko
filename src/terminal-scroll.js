@@ -1,3 +1,37 @@
+import { deflateSync } from 'node:zlib'
+
+// Calibrated on Herdr at 2x: a 19 × 38 device-pixel cell and a 2 px │.
+// Only the thumb is an image. Its placement scales with the terminal grid.
+export function scrollbarThumb() {
+  let id = 52003, placement, texture, payload
+  function remove() {
+    if (!placement) return ''
+    placement = undefined
+    return `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`
+  }
+  function place({ row, column, rows, wide, color }, repaint) {
+    const stroke = wide ? 18 : 6
+    // Bound the raster on unusually tall displays. The strip is uniform.
+    const height = 38 * Math.min(rows, 64)
+    const key = `${color}:${stroke}:${height}`
+    const next = `${row}:${column}:${rows}:${key}`
+    if (!repaint && next === placement) return ''
+    if (key !== texture) {
+      const line = Buffer.alloc(19 * 4)
+      const start = Math.ceil((19 - stroke) / 2)
+      line.fill(Buffer.from(color.slice(1) + 'ff', 'hex'), start * 4, (start + stroke) * 4)
+      payload = deflateSync(Buffer.alloc(height * line.length, line)).toString('base64')
+      texture = key
+    }
+    // Use IDs separate from the portrait and alternate to avoid stale textures.
+    const clear = remove()
+    id = id === 52003 ? 52004 : 52003
+    placement = next
+    return clear + `\x1b[${row};${column}H\x1b_Ga=T,t=d,f=32,o=z,i=${id},p=1,s=19,v=${height},c=1,r=${rows},C=1,q=2;${payload}\x1b\\`
+  }
+  return { place, remove }
+}
+
 // null follows the live tail. A numeric offset stays attached to the same
 // message even when the Host's history window drops older entries.
 export function transcriptScroll() {

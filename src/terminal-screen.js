@@ -6,7 +6,7 @@ import { layoutAnswer } from './terminal-highlight.js'
 import { guardDecisionKeys, isCopyShortcut } from './terminal-input.js'
 import { terminalDecision } from './terminal-decision.js'
 import { watchTaskBlocks, reconcileBriefs, anchorBriefs, briefAlert } from './terminal-notifications.js'
-import { transcriptScroll } from './terminal-scroll.js'
+import { scrollbarThumb, transcriptScroll } from './terminal-scroll.js'
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const clean = text => text.replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '')
@@ -319,6 +319,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
   const { bubbles = {}, mouse = true, highlight = false } = theme
   const output = process.stdout
   const scroll = transcriptScroll()
+  const thumbImage = scrollbarThumb()
   const selection = textSelection()
   let historyContent = [], copyTimer, copyStatus = '', copying = false, stopColors
   // Capture each release before another drag can replace the selection.
@@ -666,10 +667,18 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
       trackRows = room
       if (hoverRow > room && !scroll.dragging) hover(0)
     }
+    let placement
     if (hoverRow || hideTimer) {
+      const color = graphics && theme.scrollbarColor?.()
+      // Do not place graphics over a full-width status line or the copy flash.
+      const first = thumb === 0 && copyStatus === 'Copied!' ? 1 : thumb
+      const rows = thumb + size - first
+      if (color && rows > 0 && lines.slice(first, first + rows).every(line => width(line) < columns))
+        placement = { row: first + 1, column: columns, rows, wide: Boolean(hoverRow), color }
       const handle = paint('fg', hoverRow ? '█' : '┃')
       const track = paint('muted', '│')
       for (let i = 0; i < room; i++) {
+        if (placement && i >= first && i < first + rows) continue
         const cell = i >= thumb && i < thumb + size ? handle : track
         if (width(lines[i]) < columns) lines[i] += `\x1b[${columns}G` + cell
       }
@@ -786,6 +795,11 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
         ? line.slice(0, input.index) + block + line.slice(input.index + input.glyph.length)
         : line + `\x1b[${cursor}G` + block
     }
+    if (placement) {
+      const start = placement.row - 1
+      const repaint = lines.slice(start, start + placement.rows).some((line, i) => line !== previous[start + i])
+      image += thumbImage.place(placement, repaint)
+    } else image += thumbImage.remove()
     render(lines, image, cursorRow, input.cursor + 1)
     restoringDraft = false
     if (showBriefs) {
@@ -955,7 +969,7 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     speech.stop()
     land()
     rl.input.off('graphics', enableGraphics)
-    const remove = picture.remove()
+    const remove = picture.remove() + thumbImage.remove()
     if (remove) output.write(remove)
     rl.off('line', submit)
     rl.input.off('keypress', retryKey)

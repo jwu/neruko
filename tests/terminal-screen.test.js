@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { stripVTControlCharacters } from 'node:util'
+import { inflateSync } from 'node:zlib'
 import width from 'string-width'
 import { runTerminal } from '../src/terminal.js'
 import { painter, themes } from '../src/terminal-colors.js'
@@ -283,7 +284,7 @@ test('TUI-08 终端拒绝剪贴板写入时只提示失败，不改草稿', asyn
   assert.doesNotMatch(term.text(), /Copied!|已发送 OSC/)
 })
 
-test('TUI-07/08 慢剪贴板连续三次拖选各写一次，右上角反显一秒后恢复首行', { skip: process.platform === 'win32' }, async t => {
+function localClipboard(t) {
   const home = mkdtempSync(join(tmpdir(), 'neruko-copy-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   for (const name of ['pbcopy', 'wl-copy']) {
@@ -294,6 +295,11 @@ test('TUI-07/08 慢剪贴板连续三次拖选各写一次，右上角反显一�
     `, { mode: 0o700 })
   }
   t.mock.property(process, 'env', { HOME: home, PATH: home, WAYLAND_DISPLAY: 'fake' })
+  return home
+}
+
+test('TUI-07/08 慢剪贴板连续三次拖选各写一次，右上角反显一秒后恢复首行', { skip: process.platform === 'win32' }, async t => {
+  const home = localClipboard(t)
   const term = await terminal(t, numbered(1, 50))
   term.input.write('甲乙丙')
   const before = await term.screen()
@@ -743,6 +749,129 @@ for (const columns of [40, 80]) {
     assert.equal((await cells()).join(''), '')
     term.conversation.push({ entries })
     assert.equal((await cells()).join(''), '')
+  })
+}
+
+for (const columns of [40, 80]) {
+  test(`TUI-21 ${columns} 列图形滑块避开复制提示，跨末列只复制正文`, { skip: process.platform === 'win32' }, async t => {
+    const home = localClipboard(t)
+    const entries = Array.from({ length: 250 }, (_, id) => ({ id, role: 'user', text: '右侧文字' }))
+    const term = await terminal(t, entries, { user: 'plain' }, { avatarDepth: 24, scrollbarColor: () => '#ABB2BF' })
+    term.output.columns = columns
+    term.output.emit('resize')
+    await term.screen()
+    term.input.write('\x1b_Gi=52418;OK\x1b\\\x1b[1;5H')
+    const rows = await term.screen()
+    const row = rows.findIndex(line => line.includes('右侧文字')) + 1
+    assert.ok(row > 0)
+    const placement = (y, height) => new RegExp(`\\x1b\\[${y};${columns}H\\x1b_Ga=T,[^;]+,c=1,r=${height},`)
+    assert.match(term.text(), placement(1, 2))
+    let offset = term.text().length
+    drag(term, columns - 8, row, columns, row)
+    await term.screen()
+    term.input.write(`\x1b[<35;${columns};8M`)
+    await t.waitFor(() => assert.match(term.text().slice(offset), /Copied!/))
+    await term.screen()
+    assert.match(term.text().slice(offset), placement(2, 1))
+    offset = term.text().length
+    await t.waitFor(() => assert.match(term.text().slice(offset), placement(1, 2)), { timeout: 3000 })
+    assert.equal(readFileSync(join(home, 'copies'), 'utf8'), '右侧文字')
+  })
+
+  test(`TUI-20/21 ${columns} 列协商后用图形滑块，悬停放大，移开一秒后清除`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+    const paint = painter(themes['one-dark'], 24)
+    let color = '#ABB2BF', reload
+    const term = await terminal(t, numbered(1, columns === 40 ? 250 : 40), plainLeft, {
+      paint, avatarDepth: 24, scrollbarColor: () => color, watchColors(fn) { reload = fn },
+    })
+    term.output.columns = columns
+    term.output.emit('resize')
+    await term.screen()
+    term.input.write('\x1b[<64;5;3M')
+    const body = (await term.screen()).slice(0, 17)
+    const cells = () => body.map((_, i) => term.rawRow(i + 1).split('\x1b_G')[0].split(`\x1b[${columns}G`)[1])
+    const thin = paint('fg', '┃'), track = paint('muted', '│')
+    const fallback = cells(), row = fallback.indexOf(thin) + 1, size = fallback.filter(cell => cell === thin).length
+    assert.ok(row > 0 && size >= 2)
+    assert.doesNotMatch(term.text(), /_Ga=T,[^;]*i=5200[34],/)
+    let offset = term.text().length
+    async function frame() {
+      const rows = await term.screen()
+      assert.deepEqual(rows.slice(0, 17), body)
+      const delta = term.text().slice(offset)
+      offset = term.text().length
+      return delta
+    }
+    const move = x => term.input.write(`\x1b[<35;${x};3M`)
+    const remove = id => `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`
+    const thumb = /\x1b\[(\d+);(\d+)H\x1b_Ga=T,t=d,f=32,o=z,i=(5200[34]),p=1,s=19,v=(\d+),c=1,r=(\d+),C=1,q=2;([^\x1b]+)\x1b\\/
+    function image(delta, stroke, previous) {
+      const match = delta.match(thumb)
+      assert.ok(match, '应在最右列发送滑块图片')
+      const [, y, x, id, height, rows, payload] = match
+      assert.deepEqual([+y, +x, +height, +rows], [row, columns, 38 * size, size])
+      if (previous) {
+        assert.notEqual(id, previous)
+        assert.ok(delta.slice(0, match.index).includes(remove(previous)))
+      }
+      const rgba = inflateSync(Buffer.from(payload, 'base64'))
+      assert.equal(rgba.length, 19 * 4 * height)
+      const line = rgba.subarray(0, 19 * 4)
+      const pixels = Array.from({ length: 19 }, (_, i) => line.readUInt32BE(i * 4))
+      assert.deepEqual(pixels.filter(pixel => pixel & 255), Array(stroke).fill(parseInt(color.slice(1) + 'ff', 16)))
+      assert.ok(rgba.equals(Buffer.alloc(rgba.length, line)), '滑块每行像素应一致')
+      assert.deepEqual(cells(), fallback.map(cell => cell === thin ? undefined : track))
+      return id
+    }
+    term.input.write('\x1b_Gi=52418;OK\x1b\\')
+    const narrow = image(await frame(), 6)
+    move(columns)
+    const wide = image(await frame(), 18, narrow)
+    t.mock.timers.tick(1500)
+    assert.ok(!(await frame()).includes(remove(wide)))
+    move(columns - 1)
+    const active = image(await frame(), 6, wide)
+    t.mock.timers.tick(999)
+    assert.ok(!(await frame()).includes(remove(active)))
+    t.mock.timers.tick(1)
+    assert.ok((await frame()).includes(remove(active)))
+    assert.ok(cells().every(cell => !cell))
+
+    move(columns)
+    const hovered = image(await frame(), 18)
+    color = '#112233'
+    reload()
+    const updated = image(await frame(), 18, hovered)
+    color = undefined
+    reload()
+    const plain = await frame()
+    assert.ok(plain.includes(remove(updated)))
+    assert.doesNotMatch(plain, thumb)
+    assert.deepEqual(cells(), fallback.map(cell => cell === thin ? paint('fg', '█') : track))
+    move(columns - 1)
+    assert.doesNotMatch(await frame(), thumb)
+    assert.deepEqual(cells(), fallback)
+    color = '#ABB2BF'
+    reload()
+    const restored = image(await frame(), 6)
+    term.input.write('\x1b[O')
+    assert.ok((await frame()).includes(remove(restored)))
+    term.input.write('\x1b[I')
+    move(columns)
+    const focused = image(await frame(), 18)
+    term.output.columns = columns + 1
+    term.output.emit('resize')
+    assert.ok((await frame()).includes(remove(focused)))
+    term.output.columns = columns
+    term.output.emit('resize')
+    await frame()
+    move(columns)
+    const last = image(await frame(), 18)
+    term.input.write('/quit\r')
+    await term.done
+    const exit = term.text().slice(offset)
+    assert.ok(exit.includes(remove(last)) && exit.indexOf(remove(last)) < exit.indexOf('\x1b[?1049l'))
   })
 }
 

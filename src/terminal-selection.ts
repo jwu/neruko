@@ -13,6 +13,7 @@ export type Fragment = {
   origin?: number
   flash?: boolean
 }
+// [] is a layout gap in the current layer. An absent row cannot start a gesture.
 type Rows = (Fragment[] | undefined)[]
 type Point = { x: number; y: number }
 type Span = { y: number; part: Fragment; from: number; to: number }
@@ -63,6 +64,8 @@ function highlight(line: string, { part, from, to }: Span) {
 }
 
 function range(rows: Rows, anchor: Point, point: Point) {
+  // Keep the original cells so reversing direction also reverses which edge
+  // clips the range. Blank cells intersect no fragment, even across rows.
   const [a, b] = anchor.y < point.y || (anchor.y === point.y && anchor.x <= point.x)
     ? [anchor, point] : [point, anchor]
   const spans: Span[] = []
@@ -142,7 +145,7 @@ export function textSelection() {
     pointer(type: string, x: number, y: number) {
       if (type === 'press') {
         clear()
-        if (!rows[y]?.length) return false
+        if (!rows[y]) return false
         snapshot = rows
         anchor = { x, y }
         dragging = true

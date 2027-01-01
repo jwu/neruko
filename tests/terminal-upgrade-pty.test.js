@@ -305,6 +305,44 @@ for (const columns of [40, 80]) {
     await finish()
   })
 
+  test('TUI-22 ' + columns + ' 列从行尾和消息间空行双向拖选，只反显并复制两端之间的文字', { timeout: 20000 }, async t => {
+    const tty = await fixture(t, 'regions', columns, { bubbles: { user: 'plain', userAlign: 'left' } })
+    const { locate, begin, release, check, finish } = selectionDriver(t, tty)
+    tty.send('草稿\x1b[D')
+    await tty.wait('草稿')
+    tty.publish({ entries: [
+      { id: 1, role: 'assistant', text: '上一条' },
+      { id: 2, role: 'user', text: '春夏秋冬' },
+    ] })
+    await tty.wait('春夏秋冬')
+    const [x, y] = locate('春夏秋冬')
+    const gap = [columns - 2, y - 1], right = [columns - 2, y]
+    assert.equal(plain(screenRows(tty)[y - 2]).trim(), '')
+    assert.equal(locate('上一条')[1], y - 2)
+    const highlighted = () => screenRows(tty).slice(y - 3, y).flatMap(line =>
+      [...line.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(match => plain(match[1])))
+    async function select(from, to, text, end = to, copied = text) {
+      const before = tty.copies()
+      tty.send(begin(from, to))
+      await t.waitFor(() => assert.deepEqual(highlighted(), [text]))
+      assert.deepEqual(tty.copies(), before)
+      await check(release(end), copied)
+      await t.waitFor(() => assert.deepEqual(highlighted(), [copied]))
+    }
+    const middle = [x + 2, y], tail = [x + 5, y] // 夏的第一格和秋的第二格
+    await select(right, tail, '秋冬')
+    // Release farther right than the last motion report.
+    await select(middle, tail, '夏秋', right, '夏秋冬')
+    await select(gap, middle, '春夏')
+    await select(tail, gap, '春夏秋')
+    // The previous message ends before the start of this range.
+    await select([right[0], y - 2], middle, '春夏')
+    tty.send(begin(right, [x + 9, y]) + release([x + 9, y]))
+    await t.waitFor(() => assert.deepEqual(highlighted(), []))
+    tty.send(begin(gap, [1, y - 1]) + release([1, y - 1]))
+    await finish()
+  })
+
   test('TUI-12 ' + columns + ' 列标题、命令、气泡、代码表格与跨区双向拖选', { timeout: 20000 }, async t => {
     const tty = await fixture(t, 'regions', columns)
     const { locate, drag, finish } = selectionDriver(t, tty)

@@ -150,7 +150,8 @@ export function message(role, text, columns, paint, bubbles = {}, highlight = fa
   const above = !user && bubbles.namePosition === 'above'
   const inline = !user && !title && !above
   const prefix = inline ? label + ' ' : ''
-  const bodyText = clean(user ? text : text.trimEnd())
+  // Preserve spaces on the final line as selectable text, separate from frame padding.
+  const bodyText = user ? clean(text) : clean(text).replace(/\n+$/, '')
   const room = Math.max(2, limit - frame)
   const answer = !user && (highlight || bodyText.includes('|')) && layoutAnswer(bodyText, room, highlight)
   const lead = prefix && answer?.startsWithTable ? label + '\n' : prefix
@@ -652,6 +653,9 @@ export function chatScreen(rl, conversation, inbox, paint, header, theme = {}, b
     const content = historyContent.slice(start, start + room)
     const bottomRow = room + gap
     while (lines.length < bottomRow) lines.push('')
+    // Give gaps and unlabelled borders a hit row without inventing text or
+    // an explicit newline. The popup supplies its own independent row map.
+    for (let i = 0; i < bottomRow; i++) content[i] ??= []
     if (face) {
       // Move through unused rows only. A long reply keeps the label at the top.
       const target = Math.max(0, Math.min(replyRow - start, room))

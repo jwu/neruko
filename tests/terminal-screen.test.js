@@ -88,6 +88,46 @@ function copies(term) {
   return [...term.text().matchAll(/\x1b\]52;c;([^\x07]+)\x07/g)].map(m => Buffer.from(m[1], 'base64').toString())
 }
 
+test('TUI-22 回答末行保留原有空格，LF 和 CRLF 不引入额外空行', () => {
+  for (const newline of ['\n', '\r\n']) {
+    const content = []
+    const rows = message('assistant', '尾  ' + newline.repeat(2), 40, (_, text) => text, {}, false, content)
+    assert.deepEqual(rows, ['Neruko: 尾  '])
+    assert.deepEqual(content.map(row => row[0].text), rows)
+  }
+})
+
+for (const columns of [40, 80]) {
+  test('TUI-22 ' + columns + ' 列留白反向选到气泡，保留缩进和行尾空格，跨区不改草稿', async t => {
+    t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
+    const term = await terminal(t, [
+      { id: 1, role: 'user', text: '开头\n  中文  \n\n尾' },
+      { id: 2, role: 'assistant', text: '回答\n  code  \n' },
+    ])
+    term.output.columns = columns
+    term.output.emit('resize')
+    term.input.write('草稿\x1b[D')
+    const rows = await term.screen()
+    const y = rows.findIndex(line => line.includes('中文')) + 1
+    const last = rows.findIndex(line => line.includes('code')) + 1
+    assert.ok(y > 1 && last > y && last < 18)
+    drag(term, 2, y + 4, 1, y)
+    await term.screen()
+    assert.match(term.rawRow(y), /\x1b\[7m  中文  \x1b\[27m/)
+    assert.deepEqual(copies(term), ['  中文  \n\n尾'])
+    drag(term, columns, last + 2, 1, last)
+    await term.screen()
+    assert.match(term.rawRow(last), /\x1b\[7m  code  \x1b\[27m/)
+    drag(term, 1, last + 1, columns, 22)
+    await term.screen()
+    term.input.write('\x03')
+    await term.screen()
+    assert.deepEqual(copies(term), ['  中文  \n\n尾', '  code  ', '草稿', '草稿'])
+    assert.deepEqual(term.cursor(), [22, 5])
+    assert.deepEqual(term.calls, [])
+  })
+}
+
 test('TUI-03/04 TUI-16 从右侧气泡跨行拖选，原按钮位置单击不重复复制', async t => {
   t.mock.property(process, 'env', { ...process.env, SSH_TTY: 'test' })
   const term = await terminal(t, [{ id: 1, role: 'user', text: '甲乙丙\n第二行' }], {}, { paint: painter(themes['one-dark'], 24) })

@@ -7,7 +7,7 @@
 在装好锁定依赖、提供 Python 3 和 POSIX 伪终端的仓根运行以下命令。
 
 ```sh
-node --test --test-name-pattern='TUI-' tests/terminal-input.test.js tests/terminal-screen.test.js tests/terminal-upgrade-pty.test.js
+node --test --test-name-pattern='TUI-' tests/terminal-input.test.js tests/terminal-selection.test.ts tests/terminal-screen.test.js tests/terminal-upgrade-pty.test.js
 node --test tests/terminal-clipboard.test.ts tests/terminal-table.test.js tests/terminal-popup.test.js tests/terminal-decision.test.js
 ```
 
@@ -25,6 +25,8 @@ node --test tests/terminal-clipboard.test.ts tests/terminal-table.test.js tests/
 | 高亮和表格 | 选带 `#` 的标题、代码围栏、缩进和两列表格。表头「项目」「值」及下一行「中文」「42」得到 `项目 值\n中文 42`。彩色模式隐藏的 Markdown 标记、ANSI 和绘制的框线不出现。围栏内同样的表格语法应保留 |
 | 换行和裁剪 | 用长中文、组合字符、连写表情和含空行的草稿跨行拖选。只接续自动折行，保留原有空行。横向移动后不带出屏外草稿，窄屏不补出已省略的版本 |
 | 通知和状态 | 用 `tty.notify` 推送任务 `T-1` 的摘要「临时通知」。再检查命令输出、工具文本、回答失败、重试提示、预览标识、活动文字、`Ready · 0 Agents` 和宽屏版本。按各自显示内容比对，不拼入未显示的原始记录 |
+| TUI-22、TUI-23 空白端点 | 在「上一条」和「春夏秋冬」间留一空行。从空行向下拖到「夏」第一格，反显和复制均为「春夏」。从「秋」第二格反拖到空行，得到「春夏秋」。从短行右边空白拖到「秋」得到「秋冬」。从「夏」拖到「秋」再在行尾空白松开，最终得到「夏秋冬」。只在空白处拖动不新增写入 |
+| 留白与正文 | 从气泡下方上拖，保留正文缩进、行尾空格和段落空行，不带边框或对齐填充。从回答下方空行拖到草稿，按 Control+C 再复制一次，核对草稿和光标不变。对照弹窗隔离与[末列拖动](#复验悬停滚动条) |
 | 点击与拖动 | 选「草稿」后松开、按 `Ctrl+C`，应依次写入两份「草稿」。单击原按钮位置不增加写入。分隔线没有可选文字。单击普通文字、空白拖选和重复释放都不写入。拖滚动条仍能翻阅 |
 | 临时反馈 | 本机替身成功后检查右上角 `Copied!` 可选，约一秒后恢复最新首行。慢写入按释放顺序逐次完成。OSC 52 和失败分支均不显示本机成功提示 |
 | 流式更新 | 按住「流式一」中的「流式」，追加「追加」后松开仍得到「流式」。另一次把原文换成「替换内容」，松开不得写入。缩放、翻页或更换弹窗后也不能复用旧选区 |

@@ -1,3 +1,6 @@
+import { deliveryQueue } from './delivery-queue.js'
+import { metrics, rejected, gap } from './delivery-metrics.js'
+import { deliveryLedger } from './delivery-ledger.js'
 import { DatabaseSync } from 'node:sqlite'
 import { taskEvents } from './task-events.ts'
 import { taskNotifications } from './task-notifications.js'
@@ -15,14 +18,28 @@ export function inbox(dir, runHerdr) {
   const registry = projects(db, runHerdr)
   const events = taskEvents(db)
   const notifications = taskNotifications(db, events)
-  function report(lead, kind, body, receipt, terminal) {
+  const queue = deliveryQueue(db, notifications.ingest)
+  const ledger = deliveryLedger(db)
+  function report(lead, kind, body, receipt, terminal, delivery = {}) {
     if (!lead || !['info', 'ask'].includes(kind) || !body.trim())
       throw Error('用法 report <Lead> info|ask <内容>')
-    db.exec('SAVEPOINT insert_report')
+    const outer = !db.isTransaction
+    const mechanism = delivery.mechanism ?? 'direct'
+    const key = receipt ? ['receipt', receipt] : delivery.event && mechanism === 'direct' ? ['report', delivery.event] : null
+    db.exec(outer ? 'BEGIN IMMEDIATE' : 'SAVEPOINT insert_report')
+    const commit = () => db.exec(outer ? 'COMMIT' : 'RELEASE insert_report')
     try {
+      if (key) {
+        const existing = ledger.duplicate(lead, key, kind, body)
+        if (existing) {
+          commit()
+          return existing
+        }
+      }
       const before = notifications.watermark()
       let id
-      if (body.trimStart().startsWith('{') && /"(taskId|eventId|kind)"\s*:/.test(body)) {
+      const structured = !delivery.event && body.trimStart().startsWith('{') && /"(taskId|eventId|kind)"\s*:/.test(body)
+      if (structured) {
         // Preserve insertion order when legacy and structured writers interleave.
         notifications.ingest()
         id = events.structured(lead, kind, body, receipt, terminal)
@@ -30,20 +47,29 @@ export function inbox(dir, runHerdr) {
         id = db.prepare('INSERT INTO reports (lead, kind, body) VALUES (?, ?, ?)')
           .run(lead, kind, receipt ? `[直连 ${receipt}] ${body}` : body).lastInsertRowid
         if (receipt) db.prepare('INSERT INTO direct_reports VALUES (?,?)').run(id, receipt)
+        if (key) ledger.remember(lead, key, id, kind, body)
         if (kind === 'ask') notifications.ingest()
       }
       // A replay cannot upgrade an unverified report by resubmitting its id.
       if (id > before && (receipt || terminal))
         db.prepare('INSERT INTO event_senders VALUES (?,?,?)').run(id, receipt ?? null, terminal ?? null)
-      db.exec('RELEASE insert_report')
+      if (id > before) {
+        if (structured && key) ledger.remember(lead, key, id, kind, body)
+        const event = db.prepare('SELECT event FROM task_events WHERE report=?').get(id)?.event
+        queue.enqueue(id, { source: lead, mechanism, event: delivery.event ?? event ?? receipt ?? null })
+      }
+      commit()
       return id
     } catch (error) {
-      db.exec('ROLLBACK TO insert_report; RELEASE insert_report')
+      if (db.isTransaction) db.exec(outer ? 'ROLLBACK' : 'ROLLBACK TO insert_report; RELEASE insert_report')
+      if (outer && error.code === 'inbox_busy') rejected(db, lead)
       throw error
     }
   }
   return {
-    registry, report, notifications, events, ...automation(db, registry, report),
+    registry, report, notifications, events, queue, ledger,
+    metrics: () => ({ ...metrics(db), failed: ledger.failures() }), gap: project => gap(db, project),
+    ...automation(db, registry, report),
     pending: () => db.prepare(`SELECT r.*, e.state FROM reports r LEFT JOIN task_events e ON e.report=r.id
       WHERE r.kind='ask' AND r.reply IS NULL AND (e.state IS NULL OR e.state<>'obsolete') ORDER BY r.id`)
       .all().flatMap(({ state, ...row }) => !state ? [row] : events.active(row.id) ? [{ ...row, taskEvent: true }] : []),

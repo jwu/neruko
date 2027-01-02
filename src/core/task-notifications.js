@@ -21,12 +21,15 @@ export function taskNotifications(db, events) {
       id INTEGER PRIMARY KEY, project TEXT NOT NULL, task TEXT NOT NULL, direct TEXT,
       labels TEXT NOT NULL, cursor INTEGER NOT NULL, completed INTEGER DEFAULT 0);
     CREATE INDEX IF NOT EXISTS tracked_project ON tracked_sends(project, cursor);
+    CREATE TABLE IF NOT EXISTS send_evidence (
+      action TEXT PRIMARY KEY, project TEXT, text TEXT, address TEXT, version INTEGER, tracked INTEGER UNIQUE);
     CREATE TABLE IF NOT EXISTS notifications (
       id INTEGER PRIMARY KEY, reportId INTEGER UNIQUE, project TEXT, taskId TEXT,
       status TEXT, summary TEXT, shown INTEGER DEFAULT 0, identity TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS notification_merges (report INTEGER PRIMARY KEY, notification INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS unread_notifications ON notifications(shown,id)`)
   const watermark = () => db.prepare('SELECT coalesce(max(id),0) AS id FROM reports').get().id
-  function track({ project, text, actionId, bindingVersion }, receipt, cursor) {
+  function track({ project, text, actionId, bindingVersion, address }, receipt, cursor) {
     const parent = events.parent(actionId)
     const original = parent && db.prepare('SELECT task,labels FROM tracked_sends WHERE project=? AND task=?').get(project, parent)
     const task = original?.task ?? actionId ?? receipt.id ?? crypto.randomUUID()
@@ -34,8 +37,12 @@ export function taskNotifications(db, events) {
     db.exec('BEGIN IMMEDIATE')
     try {
       if (original) events.trackFollowUp(task, actionId, receipt.id ?? `herdr/${actionId}`)
-      db.prepare('INSERT INTO tracked_sends(project,task,direct,labels,cursor) VALUES (?,?,?,?,?)')
-        .run(project, task, receipt.id ?? null, ids, cursor)
+      const tracked = db.prepare('INSERT INTO tracked_sends(project,task,direct,labels,cursor) VALUES (?,?,?,?,?)')
+        .run(project, task, receipt.id ?? null, ids, cursor).lastInsertRowid
+      if (actionId && receipt.sent === true && address && receipt.address === address && bindingVersion != null &&
+          (!address.startsWith('direct:') || /^[a-f0-9-]{36}$/.test(receipt.id)))
+        db.prepare('INSERT INTO send_evidence VALUES (?,?,?,?,?,?)')
+          .run(actionId, project, text, receipt.address, bindingVersion, tracked)
       events.track(task, project, text, receipt.address, ids, bindingVersion)
       db.exec('COMMIT')
     } catch (error) { db.exec('ROLLBACK'); throw error }
@@ -86,13 +93,19 @@ export function taskNotifications(db, events) {
     // A replay without an identifier must not be attributed to the next open task.
     const identified = direct || ids.length || explicit
     const follow = direct && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt.receipt)
-    const identity = follow ? 'follow/' + follow.action :
-      JSON.stringify([row.lead, identified ? matched.map(s => s.task) : null, ids, result.status, result.summary])
+    // Explicit event retries already share a report id. Preserve slot 1 for
+    // the anonymous-scope check in both the SQLite view and the brief reader.
+    const stable = db.prepare("SELECT 1 FROM report_receipts WHERE report=? AND channel='report'").get(row.id)
+    const owner = identified ? matched.map(s => s.task) : null
+    const identity = follow ? 'follow/' + follow.action : stable ? JSON.stringify([row.lead, owner, row.id]) :
+      JSON.stringify([row.lead, owner, ids, result.status, result.summary])
     const saved = db.prepare(`INSERT OR IGNORE INTO notifications(reportId,project,taskId,status,summary,identity)
       VALUES (?,?,?,?,?,?)`).run(row.id, row.lead, taskId, result.status, result.summary, identity)
     const task = matched[0].task
     if (!saved.changes) {
-      if (row.kind === 'ask') events.ignore(row.id, task, row.lead, 'ask')
+      const merged = db.prepare(`INSERT OR IGNORE INTO notification_merges(report,notification)
+        SELECT ?,id FROM notifications WHERE identity=? AND reportId<>?`).run(row.id, identity, row.id)
+      if (merged.changes && row.kind === 'ask') events.ignore(row.id, task, row.lead, 'ask')
       return
     }
     if (!db.prepare('SELECT 1 FROM task_origins WHERE task=?').get(task)) {

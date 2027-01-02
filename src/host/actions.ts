@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { installActionMetrics } from '../core/delivery-metrics.js'
 import { leadReader } from './lead-read.js'
 import { autoFollow } from './auto-follow.ts'
 import { actionRisk } from './action-risk.ts'
-import { dispatchPolicy, type Plan } from './dispatch-policy.ts'
+import { dispatchPolicy, recoverReceipts, type Plan } from './dispatch-policy.ts'
 import type { ActionInput, ActionStatus, ActionView, ProposalResult, Snapshot, Submission } from './action-types.ts'
 export type { ActionView } from './action-types.ts'
 
@@ -42,6 +43,7 @@ export function openActions(dir: string, execute: Executor) {
     CREATE TABLE IF NOT EXISTS follow_up_links (
       request TEXT NOT NULL, purpose TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY(request, purpose)
     )`)
+    installActionMetrics(db)
     // A previous process may have delivered the message just before it exited.
     db.prepare("UPDATE action_requests SET status='unknown', result=? WHERE status='running'").run(uncertain)
   } catch (cause) { db.close(); throw cause }
@@ -193,9 +195,13 @@ export function openActions(dir: string, execute: Executor) {
     let status: ActionStatus, result: string
     try {
       const receipt = await execute.confirm(snapshot, id)
-      // Never infer delivery from an empty reply.
-      if (snapshot.kind === 'send' && receipt == null) throw error('outcome_unknown', uncertain)
       const receiptId = receipt && typeof receipt === 'object' && 'id' in receipt ? receipt.id : undefined
+      if (snapshot.kind === 'send') {
+        const identified = typeof receiptId === 'string' && receiptId.trim()
+        if (!receipt || typeof receipt !== 'object' ||
+            ('address' in receipt ? !('sent' in receipt) || receipt.sent !== true || receipt.address !== snapshot.address : !identified) ||
+            (snapshot.address.startsWith('direct:') && !identified)) throw error('outcome_unknown', uncertain)
+      }
       status = 'done'
       result = snapshot.kind === 'adopt' ? `已将 ${snapshot.project} 绑定到 ${snapshot.address}。`
         : `已向 ${snapshot.project} 发送消息。${receiptId ? `回执 ${receiptId}` : ''}`
@@ -210,11 +216,13 @@ export function openActions(dir: string, execute: Executor) {
     publish()
     return view(db.prepare(`${records} WHERE a.id=?`).get(id))
   }
+  const follow = autoFollow(db, input => execute.prepare(input), (id, snapshot) => {
+    publish()
+    return deliver(id, snapshot)
+  })
+  recoverReceipts(db)
   return {
-    ...autoFollow(db, input => execute.prepare(input), (id, snapshot) => {
-      publish()
-      return deliver(id, snapshot)
-    }),
+    ...follow,
     model: {
       propose: (input: ActionInput, turn: Submission, signal?: AbortSignal) => propose(input, turn, signal), list,
       begin: policy.begin,

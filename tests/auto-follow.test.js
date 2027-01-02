@@ -104,6 +104,23 @@ test('投递窗口中断后 running 转 unknown，或缺失回执，不补发', 
   }
 })
 
+test('重启仅以本次自主跟进的 Herdr 回执恢复，原派发不能代替跟进', async t => {
+  for (const valid of [true, false]) {
+    const m = await setup(t)
+    const report = m.report()
+    await m.follow(m.claim())
+    m.db.exec("UPDATE action_requests SET status='running',result=NULL WHERE id IN (SELECT action FROM automatic_followups)")
+    if (!valid) m.db.exec("UPDATE followup_receipts SET receipt='herdr/other'")
+    m.restart()
+    assert.match(m.actions.recovered(report), valid ? /已向原任务索取/ : /未自动重试/)
+    const turn = { requestId: crypto.randomUUID(), id: 2 }
+    m.actions.model.begin(turn.requestId)
+    if (!valid) await m.actions.model.propose({ kind: 'send', project: 'demo', taskId: m.taskId, followUp: 'verify' }, turn)
+    await m.follow(m.claim())
+    assert.equal(m.sent.length, 2)
+  }
+})
+
 test('Herdr 完成后的阻塞仅接受同终端和本次跟进编号', async t => {
   const m = await setup(t)
   m.report()

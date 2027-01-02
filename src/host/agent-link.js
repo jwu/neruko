@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { lstatSync, unlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -8,6 +8,22 @@ import { agentChannel, endpoint } from '../local.js'
 
 const text = value => typeof value === 'string' && value.trim() && !value.includes('\0')
 
+function remember(map, id, value) {
+  map.set(id, value)
+  if (map.size > 1024) map.delete(map.keys().next().value)
+}
+
+async function commitReport(report, event) {
+  try {
+    const reportId = await report(event)
+    if (Number.isSafeInteger(reportId) && reportId > 0) return { status: 'accepted', reportId }
+  } catch (error) {
+    if (error?.code === 'inbox_busy') return { status: 'retry' }
+    if (error?.code === 'invalid_input' || error?.code === 'forbidden') return { status: 'rejected' }
+  }
+  return { status: 'unknown' }
+}
+
 // The Host holds the writer lock for this directory until close() completes.
 export async function openAgentLink(dir, { report, timeoutMs = 5000 }) {
   const path = endpoint(dir, { name: 'agents' })
@@ -16,8 +32,8 @@ export async function openAgentLink(dir, { report, timeoutMs = 5000 }) {
   const server = createServer(socket => {
     sockets.add(socket)
     socket.setTimeout(5000, () => socket.destroy())
-    const pending = new Map(), accepted = new Set()
-    let identity
+    const pending = new Map(), accepted = new Map(), receipts = new Map()
+    let identity, reportAck
     socket.once('close', () => {
       sockets.delete(socket)
       if (identity) peers.delete(identity.address)
@@ -35,22 +51,48 @@ export async function openAgentLink(dir, { report, timeoutMs = 5000 }) {
         socket.setTimeout(0)
         const address = `direct:${randomUUID()}`
         identity = { address, machine: 'local', cwd, project, sessionId, status: 'online' }
-        write({ type: 'ready', address })
+        reportAck = frame.reportAck === true
+        write(reportAck ? { type: 'ready', address, reportAck } : { type: 'ready', address })
         peers.set(address, { identity, send })
         return
       }
       if (type === 'ack') {
         const request = pending.get(id)
         if (!request) return
-        accepted.add(id)
-        if (accepted.size > 1024) accepted.delete(accepted.values().next().value)
+        remember(accepted, id, {})
         request.ack()
       } else if (type === 'report') {
-        if (!text(message) || !accepted.delete(id)) return
         const { address, project, cwd } = identity
-        report({ address, project, cwd, id, message })
+        const event = { address, project, cwd, id, message }
+        if (!reportAck) {
+          if (text(message) && accepted.delete(id)) {
+            Promise.resolve(report(event)).catch(() => console.error('直连回报未收录，请核对任务编号和项目绑定'))
+          }
+          return
+        }
+        receiveReport(event).then(result => write({ type: 'report_ack', id, ...result }))
+          .catch(() => socket.destroy())
       } else socket.destroy()
     })
+
+    async function receiveReport(event) {
+      const { id, message } = event
+      const entry = accepted.get(id) ?? receipts.get(id)
+      if (!entry || !text(message)) return { status: 'rejected' }
+      // Bind retries to the exact payload without caching private report text.
+      const digest = createHash('sha256').update(message, 'utf16le').digest('hex')
+      if (entry.digest && entry.digest !== digest) return { status: 'rejected' }
+      if (entry.result) return entry.result
+      entry.digest = digest
+      entry.result = commitReport(report, event)
+      const result = await entry.result
+      if (result.status === 'retry') delete entry.result
+      else {
+        accepted.delete(id)
+        remember(receipts, id, { digest, result })
+      }
+      return result
+    }
 
     function send(message) {
       const id = randomUUID(), address = identity.address

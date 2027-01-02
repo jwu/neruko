@@ -3,12 +3,25 @@ import { inbox } from '../core/inbox.js'
 import { watch } from '../adapters/herdr.js'
 import { webhook } from '../adapters/webhook.js'
 
+// Herdr cannot replay a rejected frame. Keep observing later events.
+export function watchReceiver(box) {
+  return {
+    registry: box.registry,
+    emit(event) {
+      try { return box.emit(event) } catch (error) {
+        if (error.code !== 'inbox_busy') throw error
+        box.gap(event.project)
+      }
+    },
+  }
+}
+
 // Standalone event sources have no access to the chat writer or Host commands.
 export async function runSource(dir, command, project) {
   const box = inbox(dir)
   try {
     box.tick()
-    if (command === 'watch') return await watch(box, project)
+    if (command === 'watch') return await watch(watchReceiver(box), project)
     const server = webhook(box.emit, process.env.NERUKO_TOKEN)
     server.listen(Number(process.env.NERUKO_PORT || 8787), '127.0.0.1')
     await once(server, 'listening')

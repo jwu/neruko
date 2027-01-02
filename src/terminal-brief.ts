@@ -1,7 +1,7 @@
 import type { NotificationView } from './protocol.ts'
 
 type Brief = NotificationView & { pending?: number[] }
-const statuses = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决' }
+const statuses = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决', notice: '提醒' }
 const uuid = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/gi
 const clean = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(uuid, '').trim()
 

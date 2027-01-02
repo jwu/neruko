@@ -9,14 +9,14 @@ import { parseTaskEvent } from '../src/core/task-event.ts'
 
 const taskId = '00000000-0000-4000-8000-000000000006'
 const labels = ['TRACE-01', 'TUI-09', 'TRACE-02', 'DEP-09']
-function fixture(t) {
+function fixture(t, text = labels.join('、')) {
   const dir = mkdtempSync(join(tmpdir(), 'neruko-briefs-'))
-  const box = inbox(dir)
+  let box = inbox(dir)
   const db = new DatabaseSync(join(dir, 'inbox.sqlite'))
   t.after(() => { db.close(); box.close(); rmSync(dir, { recursive: true, force: true }) })
   box.registry.register('demo', 'local', dir, 'fake')
-  box.notifications.track({ project: 'demo', actionId: taskId, text: labels.join('、') }, { address: 'fake' }, 0)
-  return { box, db }
+  box.notifications.track({ project: 'demo', actionId: taskId, text }, { address: 'fake' }, 0)
+  return { box, db, dir, reopen() { box.close(); box = inbox(dir); return box } }
 }
 
 test('合发后按原任务更新阻塞和生效状态，重复回报不增加播报', t => {
@@ -93,7 +93,7 @@ test('EVT-06 旧委托从原文补足具名交付，匿名完成和尾部引用�
   assert.equal(db.prepare('SELECT 1 FROM task_events WHERE report=?').get(reference), undefined)
 })
 
-test('EVT-06 冲突标签和未知组不能清除单项待决，未归属仍校验顺序和完成终态', t => {
+test('EVT-06 冲突标签和未知组不能清除单项待决，明确组仍校验顺序和完成终态', t => {
   const { box } = fixture(t)
   const post = (eventId, result, kind, sequence, original = taskId) => box.report('demo', kind === 'ask' ? 'ask' : 'info',
     JSON.stringify({ taskId: original, eventId, result, kind, sequence }))
@@ -103,10 +103,139 @@ test('EVT-06 冲突标签和未知组不能清除单项待决，未归属仍校�
   post('group', 'DEP-09 , TRACE-01 已完成。', 'finish', 2)
   assert.throws(() => post('stale', 'TRACE-01、 DEP-09 已完成。', 'finish', 1), { code: 'invalid_input' })
   assert.deepEqual(box.pending().map(r => r.id), [q])
-  post('anonymous', '已完成。', 'finish', 5)
-  assert.throws(() => post('late', '卡住。', 'blocked', 6), { code: 'invalid_input' })
-  assert.throws(() => post('reverse', '已完成。', 'finish', 1), { code: 'invalid_input' })
+  assert.throws(() => post('late', 'DEP-09、TRACE-01 卡住。', 'blocked', 6), { code: 'invalid_input' })
   assert.deepEqual(box.pending().map(r => r.id), [q])
+})
+
+for (const kind of ['blocked', 'ask']) for (const first of ['finish', kind]) {
+  test(`多项派发未标子项，先 ${first} 再 ${first === kind ? 'finish' : kind}，重开后各自保留`, t => {
+    const { box, reopen } = fixture(t)
+    const post = (store, event, sequence) => {
+      const result = { finish: '已完成。', blocked: '缺少授权。', ask: '请决定。' }[event]
+      const body = JSON.stringify({ taskId, eventId: event, kind: event, result, sequence })
+      const envelope = event === 'ask' ? 'ask' : 'info'
+      const id = store.report('demo', envelope, body)
+      assert.equal(store.report('demo', envelope, body), id)
+      assert.throws(() => store.report('demo', envelope, body.replace(result, '修改结果。')), { code: 'invalid_input' })
+      return id
+    }
+    const a = post(box, first, 5)
+    const reopened = reopen()
+    const b = post(reopened, first === kind ? 'finish' : kind, 1)
+    for (const id of [a, b]) {
+      assert.equal(reopened.events.claim().report, id)
+      reopened.events.complete(id)
+    }
+    const rows = reopened.notifications.briefs()
+    assert.equal(new Set(rows.map(r => r.key)).size, 2)
+    assert.deepEqual(rows.map(r => r.status), ['completed', kind === 'ask' ? 'decision' : 'blocked'])
+    const pending = kind === 'ask' ? [first === kind ? a : b] : []
+    assert.deepEqual(rows[1].pending, pending)
+    assert.deepEqual(reopened.pending().map(r => r.id), pending)
+  })
+}
+
+test('多项派发未标子项的完成不能截断后续旧文本回报', t => {
+  const { box, db } = fixture(t)
+  const finish = box.report('demo', 'info', `[任务 ${taskId}] 已完成。`)
+  box.notifications.ingest()
+  assert.equal(db.prepare('SELECT completed FROM tracked_sends').get().completed, 0)
+  const blocked = box.report('demo', 'info', `[任务 ${taskId}] 受阻：缺授权。`)
+  const ask = box.report('demo', 'ask', `[任务 ${taskId}] 是否继续？`)
+  for (const id of [finish, blocked, ask]) {
+    assert.equal(box.events.claim().report, id)
+    box.events.complete(id)
+  }
+  assert.deepEqual(box.notifications.briefs().map(r => r.reportId), [finish, blocked, ask])
+  assert.deepEqual(box.pending().map(r => r.id), [ask])
+})
+
+test('旧委托从原文补足子项后，匿名完成仍允许后续无号旧文本提示', t => {
+  const { box, db, reopen } = fixture(t)
+  db.exec(`UPDATE task_origins SET labels='["DEP-09"]',request='DEP-09 和 [TRACE] 调查';
+    UPDATE tracked_sends SET labels='["DEP-09"]'`)
+  const finish = box.report('demo', 'info', '已完成。')
+  box.notifications.ingest()
+  const reopened = reopen()
+  const blocked = reopened.report('demo', 'info', '受阻：没有授权。')
+  reopened.notifications.ingest()
+  assert.deepEqual(reopened.notifications.briefs().map(r => [r.reportId, r.taskId]), [[finish, '未关联'], [blocked, '未关联']])
+  assert.equal(reopened.events.claim(), undefined)
+})
+
+test('report-once 同文不同号分别待决，重放沿用原编号，旧式同文保留原件和合并关系', t => {
+  const { box, db, reopen } = fixture(t)
+  const question = '[TUI-09] 是否继续？'
+  const ask = event => box.report('demo', 'ask', question, undefined, undefined, { event })
+  const original = ask(), merged = ask(), first = ask('first'), second = ask('second')
+  assert.equal(ask('first'), first)
+  assert.deepEqual(box.pending().map(r => r.id), [original, first, second])
+  const notice = db.prepare('SELECT id FROM notifications WHERE reportId=?').get(original)
+  box.reply(first, '继续')
+  const reopened = reopen()
+  assert.equal(reopened.recent().length, 4)
+  assert.equal(reopened.ledger.disposition(merged).notification, notice.id)
+  assert.deepEqual(reopened.notifications.briefs()[0].pending, [second, original])
+  assert.deepEqual(db.prepare('SELECT report,notification FROM notification_merges').all().map(r => [r.report, r.notification]),
+    [[merged, notice.id]])
+})
+
+test('多项派发仅有派发号的旧式阻塞合并，同文稳定事件独立，已有待决仍可回复', t => {
+  const { box, db } = fixture(t)
+  const question = box.report('demo', 'ask', `[任务 ${taskId}] 是否继续？`)
+  const post = event => box.report('demo', 'info', `[任务 ${taskId}] 受阻：缺授权。`, undefined, undefined, { event })
+  const prior = post(), merged = post(), first = post('one'), second = post('two')
+  box.notifications.ingest()
+  assert.deepEqual(box.notifications.briefs().map(r => r.reportId), [question, prior, first, second])
+  assert.equal(box.ledger.disposition(merged).notification, box.ledger.disposition(prior).notification)
+  assert.equal(db.prepare(`SELECT n.reportId FROM notification_merges m JOIN notifications n ON n.id=m.notification
+    WHERE m.report=?`).get(merged).reportId, prior)
+  assert.deepEqual(box.pending().map(r => r.id), [question])
+  box.reply(question, '继续')
+})
+
+test('单任务无编号阻塞保留待决，稳定事件号不能补造子项或验收权限', t => {
+  const { box } = fixture(t, '[TUI-09] 检查布局')
+  const ask = box.report('demo', 'ask', '[TUI-09] 是否继续？')
+  const blocked = ['a', 'b'].map(event => box.report('demo', 'info', '阻塞：缺授权。', undefined, undefined, { event }))
+  box.notifications.ingest()
+  assert.deepEqual(box.notifications.briefs().filter(r => r.taskId === '未关联').map(r => r.reportId), blocked)
+  assert.deepEqual(box.pending().map(r => r.id), [ask])
+  assert.equal(box.events.claim().report, ask)
+  box.events.complete(ask)
+  assert.equal(box.events.claim(), undefined)
+})
+
+test('验收按项目轮转，项目内按回报号，跳过忙碌和正在验收的任务', t => {
+  const { box, dir } = fixture(t)
+  for (const project of ['alpha', 'zulu']) {
+    box.registry.register(project, 'local', dir, project)
+    box.notifications.track({ project, actionId: project, text: '检查布局' }, { address: project }, 0)
+  }
+  const post = (project, n) => box.report(project, 'info', JSON.stringify({ taskId: project === 'demo' ? taskId : project,
+    eventId: 'event-' + n, kind: 'blocked', result: '受阻。' }))
+  const first = post('demo', 1), second = post('demo', 2)
+  const a = post('alpha', 1), z = post('zulu', 1), next = post('zulu', 2)
+  assert.equal(box.events.claim().report, first)
+  box.events.complete(first)
+  assert.equal(box.events.claim().report, z)
+  assert.equal(box.events.claim([taskId]).report, a)
+  assert.equal(box.events.claim([taskId]), undefined)
+  box.events.complete(z)
+  assert.equal(box.events.claim().report, second)
+  assert.equal(box.events.claim().report, next)
+})
+
+test('验收分批清理失效回报，下一次认领继续推进', t => {
+  const { box, db } = fixture(t)
+  for (let i = 0; i < 17; i++) {
+    const id = box.report('demo', 'ask', JSON.stringify({ taskId, eventId: 'q' + i, kind: 'ask', result: '继续吗？' }))
+    box.reply(id, '继续')
+  }
+  const valid = box.report('demo', 'info', JSON.stringify({ taskId, eventId: 'ok', kind: 'finish', result: '已完成。' }))
+  assert.equal(box.events.claim(), undefined)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM task_events WHERE state='obsolete'").get().n, 16)
+  assert.equal(box.events.claim().report, valid)
 })
 
 test('EVT-06 不用事件号、未知编号、尾部引用或相似前缀猜测，已读待决超出历史窗口仍可见', t => {

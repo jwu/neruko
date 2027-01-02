@@ -50,7 +50,7 @@ export function reviewQueue(store: Store, publish: () => void, review?: Reviewer
       completed.delete(report)
     }
     for (const [report, { controller }] of running) if (!store.active(report)) controller.abort()
-    while (running.size < 2) {
+    for (let budget = 8; running.size < 2 && budget > 0; budget--) {
       const job = store.claim([...running.values()].map(row => row.task))
       if (!job) return
       const saved = follow?.recovered(job.report)

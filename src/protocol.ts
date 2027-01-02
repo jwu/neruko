@@ -24,7 +24,7 @@ export type NotificationView = {
   reportId: number
   project: string
   taskId: string
-  status: 'completed' | 'failed' | 'blocked' | 'decision'
+  status: 'completed' | 'failed' | 'blocked' | 'decision' | 'notice'
   summary: string
   reviewed?: boolean
   deployment?: 'unknown' | 'not_deployed' | 'deployed'
@@ -77,7 +77,7 @@ export type Operations = {
   subscriptions: [Empty, Rule[]]
   subscribe: [Topic & { kind?: Report['kind'] }, Rule[]]
   unsubscribe: [Topic, number]
-  emit: [Topic & { id: string, body: string }, { status: 'accepted', report: number } | { status: 'duplicate' | 'ignored' }]
+  emit: [Topic & { id: string, body: string }, { status: 'accepted', report: number } | { status: 'duplicate' | 'ignored' | 'conflict', report?: number }]
   timers: [Empty, Timer[]]
   cancel: [{ id: number }, number]
   tick: [Empty, number[]]
@@ -86,7 +86,11 @@ export type Operations = {
   pending: [Empty, (Report & { kind: 'ask', reply: null })[]]
   recent: [Empty, Report[]]
   reply: [{ id: number, body: string }, { id: number }]
-  report: [{ lead: string, kind: Report['kind'], body: string, terminal?: string }, number]
+  queue: [Empty, Record<string, unknown>]
+  delivery: [{ id: number }, Record<string, unknown> | null]
+  retry: [{ id: number }, { retried: boolean }]
+  readReport: [{ id: number }, { read: boolean }]
+  report: [{ lead: string, kind: Report['kind'], body: string, terminal?: string, event?: string }, number]
   replies: [{ lead: string }, (Report & { reply: string })[]]
 }
 export type Views = {
@@ -106,7 +110,7 @@ export type RequestFrame = { id: number } & (
 )
 export type ResponseValue = Operations[keyof Operations][1] | Views[keyof Views]
 export type ErrorCode = 'queued_after_failure' | 'invalid_input' | 'not_pending' | 'forbidden'
-  | 'operation_failed' | 'agent_unavailable' | 'outcome_unknown'
+  | 'inbox_busy' | 'operation_failed' | 'agent_unavailable' | 'outcome_unknown'
 export type ResponseFrame = { id: number } & (
   | { value: ResponseValue, error?: never }
   | { error: { code: ErrorCode, message: string }, value?: never }

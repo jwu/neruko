@@ -27,8 +27,13 @@ async function sandbox(t, next = () => 'verify') {
     let delta
     if (tools === undefined) {
       const input = JSON.parse(last.content)
-      reviews.push({ input, roles: messages.map(m => m.role) })
-      delta = { content: JSON.stringify({ summary: '缺少证据', next: await next(input) }) }
+      if (Array.isArray(input)) {
+        assert.ok(input.every(item => !('taskId' in item) && !('request' in item)))
+        delta = { content: JSON.stringify(input.map(({ report }) => ({ report, summary: '外部线索', next: 'record' }))) }
+      } else {
+        reviews.push({ input, roles: messages.map(m => m.role) })
+        delta = { content: JSON.stringify({ summary: '缺少证据', next: await next(input) }) }
+      }
     } else if (tool && last.role === 'user') {
       delta = { tool_calls: [{ index: 0, id: `call_${crypto.randomUUID()}`, type: 'function', function: tool }] }
       tool = undefined

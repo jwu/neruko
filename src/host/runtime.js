@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { inboxWorker } from './inbox-worker.js'
 import { reviewQueue } from './review-queue.ts'
 import { inbox } from '../core/inbox.js'
 import { openActions } from './actions.ts'
@@ -36,6 +37,11 @@ export function runtime(dir, { preview, link } = {}) {
   const subscribers = new Set()
   const readers = new Set()
   let lastNotices, lastBriefs
+  let foregroundUntil = 0
+  const worker = !preview && inboxWorker(box, async (items, signal) =>
+    (await import('../inbox-review.js')).assessInbox(items, signal), {
+    foreground: () => Date.now() < foregroundUntil, publish: notify,
+  })
   const configured = existsSync(process.env.NERUKO_MODELS || join(homedir(), '.pi/agent/models.json'))
   const outgoing = new Set()
   async function apply(report, { summary, next }, signal) {
@@ -57,6 +63,8 @@ export function runtime(dir, { preview, link } = {}) {
     if (queue) {
       box.notifications.ingest()
       queue.pump()
+      box.ledger.tick()
+      worker.wake()
     }
     const rows = box.notifications.unread()
     const key = JSON.stringify(rows)
@@ -75,7 +83,15 @@ export function runtime(dir, { preview, link } = {}) {
     return rows
   }
   const listeners = new Set()
-  let previous, started = false
+  let previous, started = false, nextCheck = 0, alert
+  function checkBacklog() {
+    if (Date.now() < nextCheck) return
+    nextCheck = Date.now() + 60_000
+    const { global, sources } = box.metrics()
+    const current = global.alert ?? sources.find(row => row.alert)?.alert ?? null
+    if (current && alert !== current) console.error('收件箱持续积压，请用 neruko queue 核对来源、等待时间与失败项')
+    alert = current
+  }
   function start(persistent) {
     if (!started) { box.tick(); if (queue) notify() }
     started = true
@@ -90,7 +106,12 @@ export function runtime(dir, { preview, link } = {}) {
   // A trusted local reporter may commit without going through this process.
   const timer = setInterval(() => {
     if (!started) return
-    try { box.tick(); if (queue || subscribers.size || readers.size) notify(); if (listeners.size) refresh() } catch { console.error('检查提醒和收件箱失败，将重试') }
+    try {
+      box.tick()
+      if (queue || subscribers.size || readers.size) notify()
+      if (listeners.size) refresh()
+      if (worker) checkBacklog()
+    } catch { console.error('检查提醒和收件箱失败，将重试') }
   }, 1000)
 
   async function call(method, params, signal) {
@@ -123,6 +144,7 @@ export function runtime(dir, { preview, link } = {}) {
         if (!actions) throw Object.assign(Error('预览不能执行确认操作'), { code: 'forbidden' })
         return actions.decide(params)
       case 'submit': {
+        foregroundUntil = Date.now() + 1500
         const { text, requestId } = params
         if (typeof text !== 'string' || !text.trim() || typeof requestId !== 'string' ||
             !requestId.trim() || requestId.length > 256) invalid('请提供消息和唯一的请求编号')
@@ -156,14 +178,15 @@ export function runtime(dir, { preview, link } = {}) {
     agentReport({ address, project, cwd, id, message }) {
       const target = box.registry.get(project)
       if (target.address !== address || target.machine !== 'local' || target.cwd !== cwd)
-        throw Error('项目已重新绑定')
-      box.report(project, 'info', message, id)
+        throw Object.assign(Error('项目已重新绑定'), { code: 'forbidden' })
+      const report = box.report(project, 'info', message, id)
       queueMicrotask(() => {
         try { notify(); refresh() } catch { console.error('直连回报刷新失败，将重试') }
       })
+      return report
     },
     afterReply(method) {
-      if (['report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction', 'tick'].includes(method)) {
+      if (['emit', 'retry', 'report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction', 'tick'].includes(method)) {
         try { notify() } catch { console.error('任务通知刷新失败，将重试') }
       }
       if (!listeners.size || !['report', 'reply', 'emit', 'tick'].includes(method)) return
@@ -201,6 +224,7 @@ export function runtime(dir, { preview, link } = {}) {
     async close() {
       clearInterval(timer)
       if (queue) queue.close()
+      if (worker) await worker.close()
       await Promise.allSettled(outgoing)
       try { await (await opening)?.close() } finally { actions?.close(); box.close() }
     },

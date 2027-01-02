@@ -51,7 +51,7 @@ async function execute(client, command, args, interactive = false, print = conso
   if (command === 'brief' || command === 'status') receipt = await client.call(command)
   else if (command === 'ask') receipt = await client.submit({ text: args.join(' ').trim() })
   else if (interactive) throw Error('未知命令，输入 /help 查看')
-  else throw Error('用法 node neruko.js chat|ask|brief|status|report|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
+  else throw Error('用法 node neruko.js chat|ask|brief|status|report|report-once|queue|delivery|retry|readReport|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
   if (receipt.empty) return print('没有待你拍板的事。')
   if (!interactive || !process.stdin.isTTY) print((await client.wait(receipt.submissionId)).text)
 }
@@ -334,9 +334,14 @@ async function chat(client, getTheme, preview, update) {
 export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '', update) {
   switch (command) {
     case 'chat': return chat(client, getTheme, preview, update)
+    case 'queue': return show(await client.call('queue', {}))
+    case 'delivery': case 'retry': case 'readReport':
+      return show(await client.call(command, { id: Number(args[0]) }))
+    case 'report-once':
     case 'report': {
       const terminal = process.env.HC_TERMINAL_ID
-      return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(2).join(' '),
+      return console.log(await client.call('report', { lead: args[0], kind: args[1], body: args.slice(command === 'report' ? 2 : 3).join(' '),
+        ...(command === 'report-once' && { event: args[2] }),
         ...(terminal && { terminal }) }))
     }
     case 'replies': return show(await client.call('replies', { lead: args[0] }))

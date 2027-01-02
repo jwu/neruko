@@ -36,8 +36,8 @@ test('直连只列已登记的会话，按连接分配地址，断开后不能�
   const { link, dir, connect } = await setup(t)
   assert.equal(statSync(join(dir, '.host')).mode & 0o777, 0o700)
   const peer = await connect()
-  const { type, address } = await peer.read()
-  assert.equal(type, 'ready')
+  const legacy = await peer.read(), { address } = legacy
+  assert.deepEqual(legacy, { type: 'ready', address })
   assert.match(address, /^direct:[a-f0-9-]{36}$/)
   assert.deepEqual(link.list(), [{ address, machine: 'local', cwd: '/demo', project: 'demo', sessionId: 'session-1', status: 'online' }])
   const duplicate = await connect()
@@ -133,6 +133,69 @@ test('无效登记和回报处理失败只关闭对应连接', { timeout: 3000 }
   await once(peer.socket, 'close')
   const next = await connect()
   assert.equal((await next.read()).type, 'ready')
+})
+
+async function acknowledged(t, report) {
+  const { link, connect } = await setup(t, { report })
+  const peer = await connect({ ...hello, reportAck: true })
+  const { address, reportAck } = await peer.read()
+  assert.equal(reportAck, true)
+  const sent = link.send(address, '核对结果')
+  const { id } = await peer.read()
+  peer.write({ type: 'ack', id })
+  await sent
+  return { ...peer, id, submit: message => peer.write({ type: 'report', id, message }) }
+}
+
+test('直连协商后等待提交，同号同文复用在途和已提交回执，同号异文拒收', { timeout: 3000 }, async t => {
+  const db = Promise.withResolvers(), calls = []
+  const { read, write, submit, id } = await acknowledged(t, event => {
+    calls.push(event)
+    return db.promise
+  })
+  submit('原文')
+  submit('原文')
+  submit('改写')
+  const ack = { type: 'report_ack', id, status: 'accepted', reportId: 79 }
+  assert.deepEqual(await read(), { type: 'report_ack', id, status: 'rejected' })
+  db.resolve(79)
+  assert.deepEqual(await read(), ack)
+  assert.deepEqual(await read(), ack)
+  submit('原文')
+  assert.deepEqual(await read(), ack)
+  submit('改写')
+  assert.deepEqual(await read(), { type: 'report_ack', id, status: 'rejected' })
+  write({ type: 'report', id: 'fake', message: '原文' })
+  assert.deepEqual(await read(), { type: 'report_ack', id: 'fake', status: 'rejected' })
+  assert.deepEqual(calls.map(event => event.message), ['原文'])
+})
+
+test('改绑和无效内容明确拒收，不能换正文再报', { timeout: 3000 }, async t => {
+  for (const code of ['forbidden', 'invalid_input']) {
+    let calls = 0
+    const { read, submit, id } = await acknowledged(t, async () => {
+      calls++
+      throw Object.assign(Error('不向对端暴露'), { code })
+    })
+    for (const message of ['原文', '改写', '原文']) {
+      submit(message)
+      assert.deepEqual(await read(), { type: 'report_ack', id, status: 'rejected' })
+    }
+    assert.equal(calls, 1)
+  }
+})
+
+test('容量不足允许同文显式重试，未知错误不释放回报权限', { timeout: 3000 }, async t => {
+  let count = 0
+  const { read, submit, id } = await acknowledged(t, async () => {
+    if (++count === 1) throw Object.assign(Error(), { code: 'inbox_busy' })
+    throw Error('内部信息')
+  })
+  for (const [text, status] of [['原文', 'retry'], ['改写', 'rejected'], ['原文', 'unknown'], ['原文', 'unknown']]) {
+    submit(text)
+    assert.deepEqual(await read(), { type: 'report_ack', id, status })
+  }
+  assert.equal(count, 2)
 })
 
 test('主动关闭立即清空在线会话，未确认发送结果未知', { timeout: 3000 }, async t => {

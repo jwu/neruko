@@ -51,7 +51,7 @@ async function setup(t) {
       const { value, done } = await lines.next()
       if (!done) return JSON.parse(value)
     }
-    assert.deepEqual(await read(), { type: 'hello', project: 'demo', cwd: '/demo', sessionId: 'test-session' })
+    assert.deepEqual(await read(), { type: 'hello', project: 'demo', cwd: '/demo', sessionId: 'test-session', reportAck: true })
     return { socket, read }
   }
   const first = accept()
@@ -79,7 +79,7 @@ test('Pi 排队后确认，独立回报指定请求一次，不转发私人回�
   await assert.rejects(report(a.id, '无效\0正文'))
   await assert.rejects(report(a.id, '超'.repeat(22000)))
   for (const { id } of [b, a]) {
-    await report(id, '已完成')
+    assert.match((await report(id, '已完成')).content[0].text, /尚未确认/)
     await assert.rejects(report(id, '重复'))
     assert.deepEqual(await read(), { type: 'report', id, message: '已完成' })
   }
@@ -103,6 +103,43 @@ test('Pi 结构化回报沿用请求编号，拒绝伪造字段且允许纠正�
   assert.deepEqual(frame, { type: 'report', id: a.id })
   assert.deepEqual(JSON.parse(message), { taskId: a.id, ...event })
   await assert.rejects(send({ event }))
+})
+
+test('协商回执后等待收录编号，容量不足只允许显式同文重试', { timeout: 3000 }, async t => {
+  const { socket, read, report } = await setup(t)
+  const a = request(), { id } = a
+  socket.write(line({ ...ready(), reportAck: true }) + line(a))
+  assert.deepEqual(await read(), { type: 'ack', id })
+  const frame = { type: 'report', id, message: '完成' }
+  const first = assert.rejects(report(id, frame.message), { code: 'inbox_busy' })
+  assert.deepEqual(await read(), frame)
+  await assert.rejects(report(id, frame.message))
+  socket.write(line({ type: 'report_ack', id, status: 'retry' }))
+  await first
+  await assert.rejects(report(id, '新消息'))
+  const second = report(id, frame.message)
+  assert.deepEqual(await read(), frame)
+  socket.write(line({ type: 'report_ack', id, status: 'accepted', reportId: 17 }))
+  assert.deepEqual((await second).details, { id, reportId: 17 })
+  await assert.rejects(report(id, frame.message))
+})
+
+test('缺少入库编号、断线和超时均为未知，不重发', { timeout: 3000 }, async t => {
+  const { socket, read, report } = await setup(t)
+  const a = request(), b = request(), c = request()
+  socket.write(line({ ...ready(), reportAck: true }) + line(a) + line(b) + line(c))
+  for (const { id } of [a, b, c]) assert.deepEqual(await read(), { type: 'ack', id })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const item of [a, b, c]) {
+    const { id } = item
+    const unknown = assert.rejects(report(id, '原文'), { code: 'outcome_unknown' })
+    assert.deepEqual(await read(), { type: 'report', id, message: '原文' })
+    if (item === a) socket.write(line({ type: 'report_ack', id, status: 'accepted' }))
+    if (item === b) t.mock.timers.tick(5001)
+    if (item === c) socket.destroy()
+    await unknown
+    await assert.rejects(report(id, '原文'))
+  }
 })
 
 test('握手前的消息不能排队或确认', { timeout: 5000 }, async t => {

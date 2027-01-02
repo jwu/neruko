@@ -19,6 +19,28 @@ export function followUpText(taskId: string, purpose: FollowUp, context?: string
   return `[任务 ${taskId}] ${body}`
 }
 
+// A task may have many sends. Only the transport record committed for this action
+// can close its crash window. Do not infer a receipt from a later report.
+export function recoverReceipts(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='send_evidence'").get()) return
+  db.exec(`UPDATE action_requests AS a SET status='done',
+      result='已向 ' || e.project || ' 发送消息。' || coalesce('回执 ' || s.direct,'')
+    FROM send_evidence e
+    JOIN tracked_sends s ON s.id=e.tracked AND s.project=e.project
+    JOIN task_origins o ON o.task=s.task AND o.project=e.project AND o.address=e.address AND o.version=e.version
+    LEFT JOIN dispatch_log d ON d.action=e.action
+    LEFT JOIN automatic_followups f ON f.action=e.action
+    LEFT JOIN followup_receipts r ON r.action=e.action
+    WHERE a.status='unknown' AND a.id=e.action AND s.task=coalesce(d.task,e.action)
+      AND json_extract(a.snapshot,'$.kind')='send' AND json_extract(a.snapshot,'$.project')=e.project
+      AND json_extract(a.snapshot,'$.address')=e.address AND json_extract(a.snapshot,'$.bindingVersion')=e.version
+      AND json_extract(a.snapshot,'$.text')=e.text
+      AND ((s.task=e.action AND o.request=e.text AND coalesce(d.purpose,'dispatch')='dispatch')
+        OR (s.task<>e.action AND d.purpose IN ('context','verify','progress')))
+      AND CASE WHEN substr(e.address,1,7)='direct:' THEN length(trim(s.direct))>0 ELSE s.direct IS NULL END
+      AND (f.action IS NULL OR (f.task=s.task AND r.receipt=coalesce(s.direct,'herdr/' || e.action)))`)
+}
+
 // Routing and receipt checks only. No user utterance or conversation history enters this layer.
 export function dispatchPolicy(db: DatabaseSync) {
   const turns = new Map<string, Binding[]>()

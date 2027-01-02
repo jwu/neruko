@@ -12,6 +12,7 @@ const text = value => typeof value === 'string' && value.trim() && !value.includ
 const fields = {
   project: validProjectName, machine: validProjectName, address: agentAddress,
   cwd: value => text(value) && isAbsolute(value),
+  event: value => text(value) && value.length <= 256,
   lead: text, body: text, terminal: validAddress, text,
   kind: value => ['info', 'ask'].includes(value),
   id: value => Number.isSafeInteger(value) && value > 0,
@@ -107,17 +108,21 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if (!Number.isFinite(new Date(due).getTime())) throw invalid('提醒时间超出范围')
       return box.schedule(p.project, due, p.periodMs, p.body)
     }],
+    queue: [[], box.metrics],
+    delivery: [['id'], p => box.ledger.details(p.id)],
+    retry: [['id'], p => ({ retried: box.queue.retry(p.id) })],
+    readReport: [['id'], p => ({ read: box.ledger.read(p.id) })],
     pending: [[], box.pending],
     recent: [[], box.recent],
     reply: [['id', 'body'], p => {
       box.reply(p.id, p.body)
       return { id: p.id }
     }],
-    report: [['lead', 'kind', 'body', 'terminal'], p => box.report(p.lead, p.kind, p.body, undefined, p.terminal)],
+    report: [['lead', 'kind', 'body', 'terminal', 'event'], p => box.report(p.lead, p.kind, p.body, undefined, p.terminal, { event: p.event })],
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   function checkPreview(method) {
-    if (preview && ['self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
+    if (preview && ['retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
       throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
   }
   function validate(method, params, keys) {
@@ -125,7 +130,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
       throw invalid('操作参数无效')
     const input = {}
     for (const key of keys) {
-      if ((key === 'address' || key === 'terminal') && !Object.hasOwn(params, key)) continue
+      if ((key === 'address' || key === 'terminal' || key === 'event') && !Object.hasOwn(params, key)) continue
       if (method === 'subscribe' && key === 'kind' && !Object.hasOwn(params, key)) continue
       const value = params[key]
       const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 : fields[key](value)
@@ -136,6 +141,10 @@ export function operations(dir, box, { preview = false, link } = {}) {
   }
   async function invoke(method, run, input) {
     try { return await run(input) } catch (error) {
+      if (method === 'retry' && error.code === 'inbox_busy')
+        throw new OperationError('inbox_busy', '队列已满，原件仍在失败列表，请稍后恢复')
+      if (error.code === 'inbox_busy' || [5, 13].includes(error.errcode))
+        throw new OperationError('inbox_busy', '收件箱繁忙或容量不足，未确认接收，请稍后按原事件号重试')
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
       if (error instanceof OperationError || (method === 'report' && error.code === 'invalid_input')) throw error
       if (error instanceof ProjectError && error.code === 'outcome_unknown')

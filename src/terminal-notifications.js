@@ -1,6 +1,6 @@
 import { taskBlock } from './terminal-brief.ts'
 
-const labels = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决' }
+const labels = { completed: '已完成', failed: '失败', blocked: '阻塞', decision: '待决', notice: '提醒' }
 
 function attention(row) {
   if (row.pending?.length || row.summary.startsWith('请你决定。')) return '待决'

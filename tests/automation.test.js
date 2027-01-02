@@ -7,6 +7,8 @@ import { once } from 'node:events'
 import { inbox } from '../src/core/inbox.js'
 import { webhook } from '../src/adapters/webhook.js'
 import { eventReader } from '../src/adapters/herdr.js'
+import { watchReceiver } from '../src/host/sources.js'
+import { DatabaseSync } from 'node:sqlite'
 
 test('Herdr 快照不触发，忽略其他会话，重绑后停止旧订阅', t => {
   const { box } = setup(t)
@@ -47,9 +49,26 @@ function setup(t) {
   return { box, dir }
 }
 
+test('watch 记录无法重放的拒收，继续接收下次事件，只处理容量错误', () => {
+  const gaps = []
+  const receiver = watchReceiver({
+    gap: project => gaps.push(project),
+    emit(event) {
+      if (event.id === 'ok') return { status: 'accepted' }
+      throw Object.assign(Error('rejected'), { code: event.id })
+    },
+  })
+  receiver.emit({ project: 'demo', id: 'inbox_busy' })
+  assert.equal(receiver.emit({ project: 'demo', id: 'ok' }).status, 'accepted')
+  assert.throws(() => receiver.emit({ project: 'demo', id: 'other' }), /rejected/)
+  assert.deepEqual(gaps, ['demo'])
+})
+
 test('Webhook 和本地事件共享去重记录，只有订阅者能决定优先级', async t => {
-  const { box } = setup(t)
+  const { box, dir } = setup(t)
   const token = 'test'.repeat(8)
+  const db = new DatabaseSync(join(dir, 'inbox.sqlite'))
+  t.after(() => db.close())
   const server = webhook(box.emit, token)
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -63,8 +82,17 @@ test('Webhook 和本地事件共享去重记录，只有订阅者能决定优先
   assert.equal((await post({ ...event, body: 'x'.repeat(66000) })).status, 413)
   assert.equal(box.emit(event).status, 'ignored')
   box.subscribe('blog', 'ci.failed', 'ask')
-  assert.equal((await (await post(event)).json()).status, 'accepted')
-  assert.equal(box.emit(event).status, 'duplicate')
+  db.exec(`INSERT INTO inbox_load(source,active) VALUES ('blog',10100)`)
+  const busy = await post(event)
+  assert.equal(busy.status, 503)
+  assert.equal(busy.headers.get('retry-after'), '1')
+  assert.deepEqual(await busy.json(), { code: 'inbox_busy', retryable: true })
+  db.exec(`UPDATE inbox_load SET active=0 WHERE source='blog'`)
+  const accepted = await (await post({ ...event, mechanism: 'direct' })).json()
+  assert.equal(accepted.status, 'accepted')
+  assert.deepEqual(box.emit(event), { status: 'duplicate', report: accepted.report })
+  assert.deepEqual(await (await post({ ...event, body: '变化' })).json(), { status: 'conflict', report: accepted.report })
+  assert.equal(db.prepare('SELECT mechanism FROM inbox_queue WHERE report=?').get(accepted.report).mechanism, 'hook')
   assert.equal(box.pending().length, 1)
   box.unsubscribe('blog', 'ci.failed')
   assert.equal(box.emit({ ...event, id: 'run-2' }).status, 'ignored')

@@ -14,8 +14,12 @@ export function webhook(emit, token) {
         if (size > 65536) return end(413, 'too large')
         chunks.push(chunk)
       }
-      end(200, emit(JSON.parse(Buffer.concat(chunks).toString())))
+      end(200, emit(JSON.parse(Buffer.concat(chunks).toString()), 'hook'))
     } catch (error) {
+      if (error.code === 'inbox_busy') {
+        res.setHeader('Retry-After', '1')
+        return end(503, { code: 'inbox_busy', retryable: true })
+      }
       if (error.code === 'ERR_SQLITE_ERROR') return end(503, 'storage error')
       end(400, 'invalid event')
     }

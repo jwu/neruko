@@ -18,6 +18,7 @@ export function taskEvents(db: DatabaseSync) {
     event TEXT NOT NULL, kind TEXT NOT NULL, sequence INTEGER, payload TEXT NOT NULL,
     state TEXT NOT NULL, UNIQUE(project,task,source,event));
     CREATE INDEX IF NOT EXISTS event_queue ON task_events(state,report);
+    CREATE INDEX IF NOT EXISTS event_project_queue ON task_events(state,project,report) WHERE state='queued';
     CREATE INDEX IF NOT EXISTS event_order ON task_events(task,report);
     CREATE TABLE IF NOT EXISTS direct_reports(report INTEGER PRIMARY KEY, receipt TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS followup_receipts(
@@ -50,14 +51,15 @@ export function taskEvents(db: DatabaseSync) {
     const { taskId, eventId, kind, sequence } = event
     const task = origin(project, taskId)
     if (!task) return false
-    const scope = review ? taskScope(scopeLabels(JSON.parse(task.labels), task.request), originalId, event.result) : null
-    // Only a verified response to a successful follow-up has its own sequence.
+    const labels = scopeLabels(JSON.parse(task.labels), task.request)
+    const scope = review ? taskScope(labels, originalId, event.result) : null
+    // A verified follow-up gets one response, even for a completed child.
     const follow = receipt && db.prepare('SELECT action FROM followup_receipts WHERE receipt=?').get(receipt)
     if (follow) {
       if (!db.prepare(`SELECT 1 FROM automatic_followups f JOIN action_requests a ON a.id=f.action
         JOIN followup_receipts r ON r.action=f.action WHERE f.task=? AND f.action=? AND a.status='done' AND r.report IS NULL`)
         .get(taskId, follow.action)) return false
-    } else {
+    } else if (scope !== null) {
       const prior = db.prepare(`SELECT max(e.sequence) FILTER (WHERE r.report IS NULL) AS seq,
         max(e.kind='finish' AND e.state<>'obsolete') AS finished FROM scoped_events e
         LEFT JOIN followup_receipts r ON r.report=e.report WHERE e.task=?
@@ -69,8 +71,9 @@ export function taskEvents(db: DatabaseSync) {
     if (!saved.changes) return false
     if (follow) db.prepare('UPDATE followup_receipts SET report=? WHERE action=?').run(report, follow.action)
     if (kind === 'finish') {
-      db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(taskId)
-      // Unknown reports share ordering limits but cannot resolve each other's questions.
+      // A dispatch receipt alone cannot close a multi-item send. Keep the
+      // legacy single-send cursor rule for unnumbered fallback notifications.
+      if (scope !== null || labels.length < 2) db.prepare('UPDATE tracked_sends SET completed=1 WHERE task=?').run(taskId)
       if (scope !== null) db.prepare(`UPDATE task_events SET state='obsolete' WHERE report IN
         (SELECT report FROM scoped_events WHERE task=? AND report<>? AND kind<>'finish' AND scope=?)`).run(taskId, report, scope)
     }
@@ -120,13 +123,23 @@ export function taskEvents(db: DatabaseSync) {
       WHERE e.report=? AND e.state<>'obsolete' AND r.reply IS NULL`).get(report)
     return !!row && !!origin(String(row.project), String(row.task))
   }
+  // The single writer rotates across projects, starting with the oldest report.
+  // Two ordered index seeks handle wraparound without sorting the whole queue.
+  const eligible = `SELECT * FROM task_events WHERE state='queued'
+    AND task NOT IN (SELECT value FROM json_each(?))
+    AND task NOT IN (SELECT task FROM task_events WHERE state='running')`
+  const oldest = db.prepare(`${eligible} ORDER BY report LIMIT 1`)
+  const after = db.prepare(`${eligible} AND project>? ORDER BY project,report LIMIT 1`)
+  const wrap = db.prepare(`${eligible} AND project<=? ORDER BY project,report LIMIT 1`)
+  let lastProject: string | undefined
   function claim(busy: string[] = []): { report: number, input: Review } | undefined {
-    while (true) {
-      const row = db.prepare(`SELECT * FROM task_events e WHERE state='queued'
-        AND task NOT IN (SELECT value FROM json_each(?)) AND NOT EXISTS
-        (SELECT 1 FROM task_events x WHERE x.task=e.task AND x.state='running') ORDER BY report LIMIT 1`).get(JSON.stringify(busy))
+    const excluded = JSON.stringify(busy)
+    for (let checked = 0; checked < 16; checked++) {
+      const row = lastProject === undefined ? oldest.get(excluded)
+        : after.get(excluded, lastProject) ?? wrap.get(excluded, lastProject)
       if (!row) return
       const report = Number(row.report), project = String(row.project)
+      lastProject = project
       const task = origin(project, String(row.task))
       if (!task || !active(report)) {
         db.prepare("UPDATE task_events SET state='obsolete' WHERE report=?").run(report)

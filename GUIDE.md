@@ -254,7 +254,9 @@ NERUKO_HOME=/path/to/neruko/.data NERUKO_AGENT_PROJECT=blog \
 
 回到 Neruko，用 `/discover` 核对项目和目录。第一次用 `/adopt blog direct:…` 绑定，把示例地址替换为完整地址。已经登记本机项目时，`/adopt blog` 会选择项目名和目录都匹配的唯一直连。它会替换已有绑定，包括 Herdr 地址。存在多个匹配项时需要指定地址。连接重建后地址会变化，请重新绑定。
 
-用 `/send blog 目前进度如何？` 发信。直连回执里的 `id` 用来核对结果，收到回执只表示 Pi 接收了消息。对方调用 `neruko_report` 后，可在 `/inbox` 查看带同一编号的回报。普通对话不会自动转发。断线、超时或没有回报时，先核实对方是否已处理，再决定是否重发。
+用 `/send blog 目前进度如何？` 发信。直连回执里的 `id` 是消息编号，只表示 Pi 接收了消息。对方用 `neruko_report` 回报，普通对话不会自动转发。新版扩展和 Host [协商回执](specs/projects.md#本机直连)后，工具会等到收录成功才返回本地回报号 `reportId`。用这个号码[查原文](#查看收件箱处理进度)。若只提示已写入连接，收录尚未确认。
+
+收到「收件箱已满」提示后，对方可在同一连接上用原消息编号和原文重试回报。被拒绝时核对原请求和项目绑定。超时、断线或结果未知时，先在 `/inbox` 和原 Lead 处核实，避免重复发信。重新连接不会补发。
 
 如果你刚和 Lead 直接沟通过，可以问「帮我核对 demo 的 Lead 状态，只查不发信」。Neruko 可以静默核对本机已绑定的在线 Pi，不会打开终端画面。现有和今后明确绑定的本机 Lead（含 `neruko-dev`）默认允许按需查看当前匹配会话的少量工作对话，不会自动采集。读取的片段可能交给当前模型并留在共享对话中。Lead 说已部署或显示完成时，仍需核对安装入口、运行中的 Host 和当前窗口版本。
 
@@ -268,9 +270,24 @@ NERUKO_HOME=/path/to/neruko/.data NERUKO_AGENT_PROJECT=blog \
 
 ### 3. 订阅
 
-`/subscribe blog hc.blocked ask` 将该项目的阻塞事件列为待决。`/subscribe blog hc.done info` 只留档。`/subscriptions` 查看规则。一个项目可有多条订阅，也可完全不订阅。项目名和事件名精确匹配，同一对名称再次订阅会更新处理方式。只处理到达时已订阅的事件，已接收的事件按项目、事件名、来源 ID 去重。
+`/subscribe blog hc.blocked ask` 将该项目的阻塞事件列为待决。`/subscribe blog hc.done info` 将完成事件交给收件箱整理。`/subscriptions` 查看规则。一个项目可有多条订阅，也可完全不订阅。项目名和事件名精确匹配，同一对名称再次订阅会更新处理方式。只处理到达时已订阅的事件，已接收的事件按项目、事件名、来源 ID 去重。
 
 `watch` 只支持 Herdr 事件。直连会话通过专用工具回报。SQLite 保存离线项目和个人偏好。
+
+#### 查看收件箱处理进度
+
+要在关闭聊天窗口后持续处理新消息，请保持常驻 Host 运行。普通新 `info` 会按来源分批发给配置的模型，可能产生费用。模型不能调用工具，只能逐条选择保存摘要（`record`）、立即通知（`notify`）或半小时后提醒你复查（`check`）。复查提醒不会自动调查或联系 Lead。超过 32 KiB 的普通消息直接提示你查看原文。`ask` 仍在 `/pending` 等你决定，任务回报按原委托[单独验收](#确认绑定和发信)。升级前的旧消息不会自动重放。
+
+以下命令在仓根的 shell 里运行，使用同一个 `NERUKO_HOME`。把 `ID` 换成本地回报号，例如 `/inbox` 中的 `42`。通知号、任务号和来源事件号各有用途，不能替代回报号。
+
+| 命令 | 何时使用 |
+| --- | --- |
+| `node neruko.js queue` | 查看全局和各来源的积压、最久等待时间、最近一分钟收发和处理数量、拒收和缺口。`failed` 按回报号列出前 50 条暂停项的编号、来源和错误，不含正文 |
+| `node neruko.js delivery ID` | 查看单条原文、处理结果与最近 20 次尝试记录。输出含正文，请勿贴进诊断日志 |
+| `node neruko.js retry ID` | 只有 `Failed` 项可以手动重试。排除故障后执行，`retried` 为 `true` 表示已重新排队。不会重发原委托 |
+| `node neruko.js readReport ID` | 将已有回报标记为已读。待决仍须用 `/reply` 答复，通知展示另有记录 |
+
+`queue` 中的 `alert` 为 `growing` 表示过去 3 分钟里每分钟的接收量都超过处理量，`overdue` 表示最久等待已达 5 分钟。先看哪个来源在积压，再核对 Host 和模型是否可用。模型暂时不可用时，Host 会延后重试。`Failed` 单独统计，即使积压清零也要查看。`Processed` 只表明已保存处理结果，任务是否完成仍要核对验收证据。
 
 ### 4. 事件钩
 
@@ -279,6 +296,7 @@ NERUKO_HOME=/path/to/neruko/.data NERUKO_AGENT_PROJECT=blog \
 - `node neruko.js watch blog` 只读监听已绑定会话，转换 `hc.working`、`hc.idle`、`hc.done`、`hc.blocked`、`hc.error`、`hc.turn` 和 `hc.finished`。只接收状态，不读取回复正文。每个项目单独运行，断线或重绑后需重新启动，离线期间的事件不回放。
 - `node neruko.js emit blog ci.failed build-17 '测试失败'` 供本机脚本调用。Webhook 使用相同的事件格式和订阅规则。
 - `node neruko.js report blog ask '需要决定'` 是可信本地进程直接投递的消息，绕过订阅。`node neruko.js replies blog` 读取已答复记录，按编号去重。
+- 需要重试的普通文本用 `node neruko.js report-once Lead info|ask event 文本`。把 `Lead` 和 `event` 换成来源名和稳定事件号，类型选 `info` 或 `ask`。例如 `node neruko.js report-once blog info build-17 '测试通过'`。原样重试返回原回报号，同一来源沿用事件号更改类型或正文会被拒绝。无事件号的普通 `report` 每次都保存。结构化任务回报仍用 `report`。
 - 要让 Host 核对 Herdr 任务回报的来源，请在收到委托的本机 Lead 终端运行 `report`，保留 Herdr 设置的 `HC_TERMINAL_ID`。在正文中写入终端地址不能代替这一检查。
 
 下面的例子在本机启动 HTTP 入口。先登记 `blog` 并订阅 `ci.failed`，再在同一个 shell 执行。
@@ -294,16 +312,16 @@ curl -sS http://127.0.0.1:8787/events \
 kill "$server"
 ```
 
-入口只监听回环地址。`NERUKO_PORT` 可改端口，令牌至少 24 字符，请求体最大 64 KiB。响应中的 `accepted`、`duplicate`、`ignored` 分别代表接收、重复、未订阅。当前接受约定的 JSON，需要适配器才能处理 GitHub 原生签名和载荷。
+入口只监听回环地址。`NERUKO_PORT` 可改端口，令牌至少 24 字符，请求体最大 64 KiB。响应中的 `accepted`、`duplicate`、`ignored` 分别代表接收、重复、未订阅。`conflict` 表示同一事件号在该项目和主题下已有不同正文，请按 `report` 核对原件。收到 HTTP 503 和 `inbox_busy` 时，按 `Retry-After` 等待，再用原事件号和原文重试。`watch` 遇到容量不足会记录缺口并继续监听，漏掉的事件需向来源核实。当前接受约定的 JSON，需要适配器才能处理 GitHub 原生签名和载荷。
 
 ### 5. 定时器
 
 `/at blog 2027-01-01T09:00:00+08:00 检查发布结果` 创建一次性提醒。`/every blog 3600 检查发布结果` 从现在起按固定秒数重复。`/timers` 显示 UTC 到期时间和毫秒周期。定时器直接写入待决列表，按收件箱编号 `/reply` 可标记处理。不会运行任意命令或自动调用模型。
 
-常驻 Host 和 `serve` 每秒检查一次到期提醒。`watch` 仅在启动时检查。也可用系统调度器运行 `node neruko.js tick`。全部进程退出时不会唤醒机器，下次启动补发到期提醒。同一周期定时器错过多轮只补一条，后续保持原节奏。当前不支持日历 cron 表达式。
+常驻 Host 和 `serve` 每秒检查一次到期提醒。`watch` 仅在启动时检查。也可用系统调度器运行 `node neruko.js tick`。全部进程退出时不会唤醒机器，下次启动起分批补发到期提醒。收件箱满时保留到期时间，下次检查再试。同一周期定时器错过多轮只补一条，后续保持原节奏。当前不支持日历 cron 表达式。
 
 ## 数据与验证
 
-`chat.sqlite` 存储对话，`inbox.sqlite` 存储项目、回报、授权与操作审计记录、规则、去重记录和提醒，`writer.sqlite` 用于对话写锁。数据库为本地明文。对话和查询结果会发送给所配置的模型。Host 只通过本机私有套接字接受连接，不支持远程客户端。同一系统用户下能连接的程序都能读取共享对话、联系 Lead 和停止服务。只在可信账户下运行，项目名不提供身份认证。
+`chat.sqlite` 存储对话，`inbox.sqlite` 存储项目、回报、处理结果、尝试记录、授权与操作审计记录、规则、去重记录和提醒，`writer.sqlite` 用于对话写锁。数据库为本地明文。对话和查询结果会发送给所配置的模型。Host 只通过本机私有套接字接受连接，不支持远程客户端。同一系统用户下能连接的程序都能读取共享对话、联系 Lead 和停止服务。只在可信账户下运行，项目名不提供身份认证。
 
 `npm test` 使用隔离目录、模拟模型和本地 HTTP 服务。Herdr 启动与发信使用模拟命令，不会联系实际项目。

@@ -7,7 +7,7 @@ import { channel, endpoint } from '../local.js'
 import { openAgentLink } from './agent-link.js'
 import { runtime } from './runtime.js'
 
-const publicErrors = new Set(['queued_after_failure', 'invalid_input', 'not_pending', 'forbidden', 'operation_failed', 'agent_unavailable', 'outcome_unknown'])
+const publicErrors = new Set(['inbox_busy', 'queued_after_failure', 'invalid_input', 'not_pending', 'forbidden', 'operation_failed', 'agent_unavailable', 'outcome_unknown'])
 function safeError(error) {
   return publicErrors.has(error?.code)
     ? { code: error.code, message: error.message }
@@ -124,9 +124,9 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
     if (!preview) link = await openAgentLink(dir, { report(event) {
       // ack and report can share a socket read. Let the send promise persist
       // the receipt before resolving the event's original task.
-      setImmediate(() => {
-        try { host.agentReport(event) } catch { console.error('直连回报未收录，请核对任务编号和项目绑定') }
-      })
+      return new Promise((resolve, reject) => setImmediate(() => {
+        try { resolve(host.agentReport(event)) } catch (error) { reject(error) }
+      }))
     } })
     host = runtime(dir, { preview, link })
     if (!temporary) host.start(true)

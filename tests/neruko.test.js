@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -9,6 +9,8 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { connect } from '../src/local.js'
 import { openAgent } from '../src/agent.js'
+import { openActions } from '../src/host/actions.ts'
+import { operations } from '../src/host/operations.js'
 import { inbox } from '../src/core/inbox.js'
 import { defaultHome, persona, root } from '../src/paths.js'
 
@@ -210,6 +212,57 @@ test('正式对话可发信、提议绑定和停止跟进，重开预览只保�
   } finally {
     await agent.close()
   }
+})
+
+test('前台聊天登记和启停每日计划只生成提议，plans 查询只读已确认状态', async t => {
+  const dir = realpathSync(temp(t))
+  const cwd = join(dir, 'dev/jwu/work')
+  mkdirSync(join(cwd, '.pi/prompts'), { recursive: true })
+  writeFileSync(join(cwd, '.pi/prompts/daily-note.md'), 'fixture', { mode: 0o600 })
+  const register = { kind: 'register', project: 'work', machine: 'local', cwd }
+  const enable = { kind: 'enableDaily', project: 'work', time: '23:50', command: '/daily-note' }
+  const disable = { kind: 'disableDaily', project: 'work', id: 1 }
+  const proposals = new Map([['登记本机项目', register], ['每天晚上写日记', enable], ['停用每日计划', disable],
+    ['混入消息', { ...enable, text: '正文' }], ['换项目', { ...disable, project: 'other' }],
+    ['混入计划', { ...register, id: 3 }], ['无效编号', { ...disable, id: 0 }], ['混入跟进', { ...disable, taskId: 'a', followUp: 'progress' }]])
+  const { env, requests } = await mockModel(t, dir, text => proposals.has(text)
+    ? { name: 'propose', args: proposals.get(text) } : { name: 'lookup', args: { view: 'plans' } })
+  const original = process.env
+  const home = original.HOME
+  original.HOME = dir
+  process.env = { ...env, HOME: dir }
+  t.after(() => {
+    process.env = original
+    if (home === undefined) delete process.env.HOME
+    else process.env.HOME = home
+  })
+  assert.equal(homedir(), dir)
+  const box = inbox(dir, () => assert.fail('不应调用外部命令'), () => Date.UTC(2026, 0, 1))
+  const queue = openActions(dir, operations(dir, box))
+  t.after(() => { queue.close(); box.close() })
+  const agent = await openAgent(dir, box, undefined, queue.model)
+  t.after(() => agent.close())
+  async function ask(text) {
+    const { submissionId } = await agent.submit({ text, requestId: `q${requests.length}` })
+    await agent.wait(submissionId)
+    return requests.at(-1).messages.at(-1).content
+  }
+  for (const text of ['混入消息', '换项目', '混入计划', '无效编号', '混入跟进']) await ask(text)
+  assert.deepEqual(queue.model.list(), [])
+  for (const text of ['登记本机项目', '每天晚上写日记', '停用每日计划']) {
+    const before = box.plans.list()
+    const row = JSON.parse(await ask(text))
+    assert.equal(row.status, 'pending')
+    assert.equal(row.kind, proposals.get(text).kind)
+    assert.equal(row.cwd, cwd)
+    if (row.kind === 'register') assert.deepEqual(box.registry.list(), [])
+    assert.deepEqual(JSON.parse(await ask('查看每日计划')), before)
+    const decided = await queue.decide({ id: row.id, approve: true })
+    assert.equal(decided.status, 'done', `${row.kind} ${decided.result}`)
+    if (row.kind === 'register') assert.equal(box.registry.get('work').address, null)
+    else assert.equal(box.plans.list()[0].enabled, row.kind === 'enableDaily')
+  }
+  assert.deepEqual(JSON.parse(await ask('查看每日计划')), box.plans.list())
 })
 
 test('提议过程中退出，恢复同一提交不重复提议', async t => {

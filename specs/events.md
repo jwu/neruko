@@ -1,5 +1,7 @@
 # 事件、时间与收件箱
 
+[每日计划](daily-plans.md)单独保存授权和本地日期执行记录。普通提醒和订阅不能触发命令。
+
 ## 事件来源
 
 [独立事件进程](../src/host/sources.js) `watch` 和 `serve` 直接写入 `inbox.sqlite`，无需连接 Host。停止 Host 不会停止这些进程。

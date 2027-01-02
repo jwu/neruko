@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { dailyScheduler } from './daily-scheduler.js'
 import { inboxWorker } from './inbox-worker.js'
 import { reviewQueue } from './review-queue.ts'
 import { inbox } from '../core/inbox.js'
@@ -12,8 +13,13 @@ function invalid(message) {
   throw Object.assign(Error(message), { code: 'invalid_input' })
 }
 
-export function runtime(dir, { preview, link } = {}) {
-  const box = inbox(dir)
+export function runtime(dir, { preview, link, clock, createLead } = {}) {
+  const box = inbox(dir, undefined, clock)
+  const daily = !preview && dailyScheduler(box, createLead)
+  function checkPlans() {
+    try { if (daily) daily.tick() }
+    catch { console.error('日记计划检查或回报遇阻，下次检查时重试') }
+  }
   const execute = operations(dir, box, { preview, link })
   const actions = preview ? undefined : openActions(dir, execute)
   const discover = preview ? undefined : address => execute('discover', address ? { address } : {})
@@ -93,7 +99,7 @@ export function runtime(dir, { preview, link } = {}) {
     alert = current
   }
   function start(persistent) {
-    if (!started) { box.tick(); if (queue) notify() }
+    if (!started) { box.tick(); if (queue) notify(); checkPlans() }
     started = true
     if (persistent && existsSync(join(dir, 'chat.sqlite'))) agent().catch(error => console.error(error.message))
   }
@@ -106,6 +112,7 @@ export function runtime(dir, { preview, link } = {}) {
   // A trusted local reporter may commit without going through this process.
   const timer = setInterval(() => {
     if (!started) return
+    checkPlans()
     try {
       box.tick()
       if (queue || subscribers.size || readers.size) notify()
@@ -121,6 +128,9 @@ export function runtime(dir, { preview, link } = {}) {
     if (!started) start(false)
     switch (method) {
       case 'version': return { commit: runningVersion }
+      case 'plans':
+        if (params && Object.keys(params).length) invalid('查看计划无需参数')
+        return { loaded: Boolean(daily && started), plans: box.plans.list() }
       case 'ackNotifications': return box.notifications.acknowledge(params.ids)
       case 'terminalAction': {
         if (!actions) throw Object.assign(Error('预览不能执行终端操作'), { code: 'forbidden' })
@@ -140,9 +150,10 @@ export function runtime(dir, { preview, link } = {}) {
         }
         return actions.terminal(params)
       }
+      case 'decideManagement':
       case 'decideAction':
         if (!actions) throw Object.assign(Error('预览不能执行确认操作'), { code: 'forbidden' })
-        return actions.decide(params)
+        return actions.decide(params, method === 'decideManagement')
       case 'submit': {
         foregroundUntil = Date.now() + 1500
         const { text, requestId } = params
@@ -175,6 +186,9 @@ export function runtime(dir, { preview, link } = {}) {
   return {
     call,
     start,
+    scheduled: () => !!daily && (daily.busy() || box.plans.list().some(plan => plan.enabled)),
+    stopPlans: () => { if (daily) daily.stop() },
+    planBusy: () => !!daily && daily.busy(),
     agentReport({ address, project, cwd, id, message }) {
       const target = box.registry.get(project)
       if (target.address !== address || target.machine !== 'local' || target.cwd !== cwd)
@@ -186,7 +200,7 @@ export function runtime(dir, { preview, link } = {}) {
       return report
     },
     afterReply(method) {
-      if (['emit', 'retry', 'report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction', 'tick'].includes(method)) {
+      if (['emit', 'retry', 'report', 'reply', 'ackNotifications', 'send', 'terminalAction', 'decideAction', 'decideManagement', 'tick'].includes(method)) {
         try { notify() } catch { console.error('任务通知刷新失败，将重试') }
       }
       if (!listeners.size || !['report', 'reply', 'emit', 'tick'].includes(method)) return
@@ -223,6 +237,7 @@ export function runtime(dir, { preview, link } = {}) {
     },
     async close() {
       clearInterval(timer)
+      if (daily) await daily.close()
       if (queue) queue.close()
       if (worker) await worker.close()
       await Promise.allSettled(outgoing)

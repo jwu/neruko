@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { installActionMetrics } from '../core/delivery-metrics.js'
 import { leadReader } from './lead-read.js'
 import { autoFollow } from './auto-follow.ts'
@@ -10,7 +11,7 @@ import type { ActionInput, ActionStatus, ActionView, ProposalResult, Snapshot, S
 export type { ActionView } from './action-types.ts'
 
 type Listener = (rows: ActionView[]) => void
-type Receipt = { sent: true; address: string; id?: string } | { id: string } | { name: string; address: string }
+type Receipt = { message: string } | { sent: true; address: string; id?: string } | { id: string } | { name: string; address: string }
 type Executor = {
   prepare(input: ActionInput): Snapshot | Promise<Snapshot>
   confirm(snapshot: Snapshot, actionId?: string): Receipt | Promise<Receipt>
@@ -24,6 +25,15 @@ type ActionRow = {
   purpose?: ActionView['purpose']
   entry?: number
   stopped?: string | null
+}
+
+function confirmationFor(snapshot: Snapshot): ReturnType<typeof actionRisk> {
+  switch (snapshot.kind) {
+    case 'register': return { level: 'popup', reason: '将核对并登记项目位置。', impact: '保留已有登记，不绑定会话，也不启用计划。' }
+    case 'enableDaily': return { level: 'popup', reason: '将启用每日计划。', impact: '此后每天按所示时间自动执行命令，无需逐次确认。' }
+    case 'disableDaily': return { level: 'popup', reason: '将停用每日计划。', impact: '停止后续调度，已执行的操作不会撤回。' }
+    default: return actionRisk(snapshot.kind, snapshot.text)
+  }
 }
 
 const uncertain = '操作结果未知，请先核对，未自动重试。'
@@ -56,11 +66,14 @@ export function openActions(dir: string, execute: Executor) {
     const { id, snapshot, status, result, task, purpose, entry, stopped } = row as ActionRow
     const saved = JSON.parse(snapshot) as Snapshot
     const { kind, project, address, machine, cwd, previous, text } = saved
-    const confirmation = saved.confirmation ?? (status === 'pending' && actionRisk(kind, text))
-    return { id, project, address, machine, cwd, previous, status,
+    const confirmation = saved.confirmation ?? (status === 'pending' && confirmationFor(saved))
+    const details = kind === 'send' ? { kind, text }
+      : kind === 'enableDaily' ? { kind, time: saved.time, command: saved.command }
+      : kind === 'disableDaily' ? { kind, time: saved.time, command: saved.command, planId: saved.planId } : { kind }
+    return { id, project, address, machine, cwd, previous, status, ...details,
       ...(confirmation && { confirmation }),
       ...(task && { taskId: task, purpose, userEntry: entry, stopped: Boolean(stopped) }),
-      ...(kind === 'send' ? { kind, text } : { kind }), ...(result && { result }) }
+      ...(result && { result }) }
   }
   function list(taskId?: string) {
     if (taskId !== undefined) return db.prepare(`${records} WHERE d.task=? ORDER BY a.rowid`).all(taskId).map(view)
@@ -123,8 +136,10 @@ export function openActions(dir: string, execute: Executor) {
       .all(snapshot.project, snapshot.kind)
     const same = matching.find(row => {
       const old = JSON.parse(String(row.snapshot)) as Snapshot
-      return old.kind === 'adopt' ? old.address === snapshot.address : old.text === snapshot.text &&
-        (!plan?.taskId || row.task === plan.taskId)
+      if (old.kind === 'adopt') return old.address === snapshot.address
+      if (old.kind === 'send') return old.text === snapshot.text && (!plan?.taskId || row.task === plan.taskId)
+      // Registration and schedule decisions are scoped to the full prepared target, including its generation.
+      return isDeepStrictEqual({ ...old, confirmation: undefined }, { ...snapshot, confirmation: undefined })
     })
     if (same) {
       if (plan?.taskId) {
@@ -136,7 +151,7 @@ export function openActions(dir: string, execute: Executor) {
     // A legacy Herdr binding without a saved creation time still needs human review.
     const identified = snapshot.address.startsWith('direct:') ||
       (Number.isSafeInteger(snapshot.createdMs) && snapshot.boundCreatedMs === snapshot.createdMs)
-    const popup = actionRisk(snapshot.kind, snapshot.text)
+    const popup = confirmationFor(snapshot)
     // Explicit terminal sends do not grant model follow-up authority.
     if (explicit && snapshot.kind === 'send' && identified && !popup)
       return execute.confirm(snapshot)
@@ -177,10 +192,15 @@ export function openActions(dir: string, execute: Executor) {
     publish()
     return view(db.prepare(`${records} WHERE a.id=?`).get(row.id))
   }
-  async function decide(params: { id: string; approve: boolean }) {
+  async function decide(params: { id: string; approve: boolean }, management?: boolean) {
     const { id, approve } = params ?? {}
     if (typeof id !== 'string' || typeof approve !== 'boolean' || Object.keys(params).length !== 2)
       throw error('invalid_input', '确认时只接受操作编号和本次决定')
+    if (management !== undefined) {
+      const saved = db.prepare("SELECT json_extract(snapshot,'$.kind') AS kind FROM action_requests WHERE id=?").get(id)
+      if (saved && management !== ['register', 'enableDaily', 'disableDaily'].includes(String(saved.kind)))
+        throw error('invalid_input', '请在支持该操作的新版终端核对后决定')
+    }
     // Claim before awaiting any external work. Competing clients can only lose.
     const row = db.prepare("UPDATE action_requests SET status=?, result=? WHERE id=? AND status='pending' RETURNING *")
       .get(approve ? 'running' : 'cancelled', approve ? null : '已取消，未执行。', id)
@@ -201,10 +221,14 @@ export function openActions(dir: string, execute: Executor) {
         if (!receipt || typeof receipt !== 'object' ||
             ('address' in receipt ? !('sent' in receipt) || receipt.sent !== true || receipt.address !== snapshot.address : !identified) ||
             (snapshot.address.startsWith('direct:') && !identified)) throw error('outcome_unknown', uncertain)
+        result = `已向 ${snapshot.project} 发送消息。${receiptId ? `回执 ${receiptId}` : ''}`
+      } else if (snapshot.kind === 'adopt') result = `已将 ${snapshot.project} 绑定到 ${snapshot.address}。`
+      else {
+        if (!receipt || !('message' in receipt) || typeof receipt.message !== 'string' || !receipt.message.trim())
+          throw error('outcome_unknown', uncertain)
+        result = receipt.message
       }
       status = 'done'
-      result = snapshot.kind === 'adopt' ? `已将 ${snapshot.project} 绑定到 ${snapshot.address}。`
-        : `已向 ${snapshot.project} 发送消息。${receiptId ? `回执 ${receiptId}` : ''}`
     } catch (cause) {
       const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
       const refused = typeof code === 'string' && ['invalid_input', 'forbidden', 'operation_failed'].includes(code)

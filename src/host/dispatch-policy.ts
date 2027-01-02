@@ -102,7 +102,7 @@ export function dispatchPolicy(db: DatabaseSync) {
 
   function plan(input: ActionInput, turn: Submission): Plan | undefined {
     const bindings = action(turn)
-    if (input.kind === 'adopt') return
+    if (input.kind !== 'send') return
     const { project, followUp, taskId, text } = input
     if (followUp === undefined && taskId === undefined)
       return { bindings, turn, purpose: 'dispatch', text }

@@ -117,6 +117,9 @@ export async function terminalSession(observe) {
     ackNotifications: ids => current?.ackNotifications(ids),
     async decideAction(id, approve) {
       if (!current) throw Error('连接已断开，请等待重连后再确认')
+      const kind = actions.value.find(row => row.id === id)?.kind
+      if (['register', 'enableDaily', 'disableDaily'].includes(kind))
+        return current.call('decideManagement', { id, approve })
       return current.decideAction(id, approve)
     },
     async history(params) {

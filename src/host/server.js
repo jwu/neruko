@@ -43,6 +43,7 @@ function servePeer(socket, host, lifecycle) {
       return
     }
     if (method === 'shutdown') {
+      if (host.planBusy()) throw Object.assign(Error('日记计划正在执行，请等待回执再停止 Host'), { code: 'operation_failed' })
       transport.send({ id, value: { stopping: true } })
       lifecycle.shutdown()
       return
@@ -98,6 +99,11 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
   })
   function checkIdle() {
     if (temporary && !peers.size && !jobs.size && !closing) {
+      if (host.scheduled()) {
+        host.start(false)
+        temporary = false
+        return
+      }
       clearTimeout(idle)
       idle = setTimeout(shutdown, 100)
     }
@@ -105,6 +111,7 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
   function shutdown() {
     if (closing) return
     closing = true
+    host?.stopPlans()
     clearTimeout(idle)
     server.close()
     for (const peer of peers) {

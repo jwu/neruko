@@ -1,3 +1,4 @@
+import { planManager } from './plan-manager.js'
 import { deliveryQueue } from './delivery-queue.js'
 import { metrics, rejected, gap } from './delivery-metrics.js'
 import { deliveryLedger } from './delivery-ledger.js'
@@ -8,7 +9,7 @@ import { automation } from './automation.js'
 import { projects } from './projects.js'
 import { join } from 'node:path'
 
-export function inbox(dir, runHerdr) {
+export function inbox(dir, runHerdr, clock) {
   const db = new DatabaseSync(join(dir, 'inbox.sqlite'), { timeout: 5000 })
   db.exec(`CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY, lead TEXT NOT NULL, kind TEXT NOT NULL,
@@ -16,6 +17,7 @@ export function inbox(dir, runHerdr) {
   );
   CREATE TABLE IF NOT EXISTS event_senders(report INTEGER PRIMARY KEY, receipt TEXT, terminal TEXT)`)
   const registry = projects(db, runHerdr)
+  const plans = planManager(db, registry, clock)
   const events = taskEvents(db)
   const notifications = taskNotifications(db, events)
   const queue = deliveryQueue(db, notifications.ingest)
@@ -67,7 +69,22 @@ export function inbox(dir, runHerdr) {
     }
   }
   return {
-    registry, report, notifications, events, queue, ledger,
+    registry, report, notifications, events, queue, ledger, plans,
+    publishPlan(event, body) {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if (plans.ack(event.key)) {
+          const id = report(event.project, 'info', body, null, null, { mechanism: 'timer', event: event.key })
+          db.prepare(`INSERT INTO notifications(reportId,project,taskId,status,summary,identity)
+            VALUES (?,?,?,'notice',?,?)`).run(id, event.project, '/daily-note', body, 'plan/' + event.key)
+        }
+        db.exec('COMMIT')
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK')
+        if (error.code === 'inbox_busy') rejected(db, event.project)
+        throw error
+      }
+    },
     metrics: () => ({ ...metrics(db), failed: ledger.failures() }), gap: project => gap(db, project),
     ...automation(db, registry, report),
     pending: () => db.prepare(`SELECT r.*, e.state FROM reports r LEFT JOIN task_events e ON e.report=r.id

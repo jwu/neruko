@@ -12,6 +12,7 @@ const commands = new Map(Object.entries({
   adopt: (project, address) => address === undefined ? { project } : { project, address },
   start: project => ({ project }),
   send: (project, ...text) => ({ project, text: text.join(' ') }),
+  plans: () => ({}),
   subscriptions: () => ({}),
   subscribe: (project, topic, kind = 'info') => ({ project, topic, kind }),
   unsubscribe: (project, topic) => ({ project, topic }),
@@ -51,7 +52,7 @@ async function execute(client, command, args, interactive = false, print = conso
   if (command === 'brief' || command === 'status') receipt = await client.call(command)
   else if (command === 'ask') receipt = await client.submit({ text: args.join(' ').trim() })
   else if (interactive) throw Error('未知命令，输入 /help 查看')
-  else throw Error('用法 node neruko.js chat|ask|brief|status|report|report-once|queue|delivery|retry|readReport|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
+  else throw Error('用法 node neruko.js chat|ask|brief|status|record-project|daily-enable|daily-disable|report|report-once|queue|delivery|retry|readReport|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
   if (receipt.empty) return print('没有待你拍板的事。')
   if (!interactive || !process.stdin.isTTY) print((await client.wait(receipt.submissionId)).text)
 }
@@ -334,6 +335,16 @@ async function chat(client, getTheme, preview, update) {
 export async function runTerminal(client, command = 'chat', args = [], getTheme, preview = '', update) {
   switch (command) {
     case 'chat': return chat(client, getTheme, preview, update)
+    case 'record-project':
+      if (args.length !== 3) throw Error('用法 record-project <项目> <机器> <绝对目录>')
+      return show(await client.call('recordProject', { project: args[0], machine: args[1], cwd: args[2] }))
+    case 'daily-enable':
+      if (args.length !== 5 || args[3] !== '--confirm-path')
+        throw Error('用法 daily-enable work 23:50 /daily-note --confirm-path <登记的绝对目录>')
+      return show(await client.call('enableDaily', { project: args[0], time: args[1], command: args[2], confirmPath: args[4] }))
+    case 'daily-disable':
+      if (args.length !== 1) throw Error('用法 daily-disable <计划编号>')
+      return show(await client.call('disableDaily', { id: Number(args[0]) }))
     case 'queue': return show(await client.call('queue', {}))
     case 'delivery': case 'retry': case 'readReport':
       return show(await client.call(command, { id: Number(args[0]) }))

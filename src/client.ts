@@ -63,8 +63,11 @@ export function createClient(transport: Transport) {
         watch,
         fail(error, disconnected) {
           if (handle) return finish(error)
-          if (disconnected && ['submit', 'start', 'send', 'terminalAction', 'decideAction'].includes(method)) {
-            const unknown = Error(`${method} 结果未知，请核对后再试`, { cause: error })
+          if (disconnected && ['submit', 'start', 'send', 'terminalAction', 'decideAction',
+              'decideManagement', 'recordProject', 'enableDaily', 'disableDaily'].includes(method)) {
+            const check = ['decideManagement', 'recordProject', 'enableDaily', 'disableDaily'].includes(method)
+              ? '请先查看 projects 和 plans' : '请核对后再试'
+            const unknown = Error(`${method} 结果未知，${check}`, { cause: error })
             if (method === 'submit') Object.assign(unknown, { requestId })
             reject(Object.assign(unknown, { code: 'outcome_unknown', method, frameId: id }))
           } else reject(error)

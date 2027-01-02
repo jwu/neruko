@@ -28,6 +28,18 @@ async function fixture(t) {
   return { session, conversation, requests, tick, update, snapshot, client, disconnect: () => publish({ status: 'disconnected' }) }
 }
 
+test('新版终端只用专门的接口提交登记和计划决定', async t => {
+  const { session, update, snapshot } = await fixture(t)
+  const calls = []
+  update(snapshot, {
+    watchActions: async () => ({ value: [{ id: 'plan', kind: 'enableDaily' }], start() {} }),
+    call: (...args) => calls.push(args),
+  })
+  await flush()
+  await session.decideAction('plan', true)
+  assert.deepEqual(calls, [['decideManagement', { id: 'plan', approve: true }]])
+})
+
 for (const [mode, rows, preview, expected] of [
   ['正式全屏', 24, '', 1], ['预览', 24, 'demo', 0], ['逐行', undefined, '', 0],
 ]) {

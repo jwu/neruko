@@ -12,6 +12,8 @@ const text = value => typeof value === 'string' && value.trim() && !value.includ
 const fields = {
   project: validProjectName, machine: validProjectName, address: agentAddress,
   cwd: value => text(value) && isAbsolute(value),
+  time: value => value === '23:50', command: value => value === '/daily-note',
+  confirmPath: value => text(value) && isAbsolute(value),
   event: value => text(value) && value.length <= 256,
   lead: text, body: text, terminal: validAddress, text,
   kind: value => ['info', 'ask'].includes(value),
@@ -95,6 +97,13 @@ export function operations(dir, box, { preview = false, link } = {}) {
     adopt: [['project', 'address'], routes.adopt],
     start: [['project'], start],
     send: [['project', 'text'], p => send(p, () => routes.contact('send', p))],
+    recordProject: [['project', 'machine', 'cwd'], p => box.plans.apply(box.plans.prepare({ kind: 'register', ...p }))],
+    enableDaily: [['project', 'time', 'command', 'confirmPath'], ({ confirmPath, ...params }) => {
+      const saved = box.plans.prepare({ kind: 'enableDaily', ...params })
+      if (saved.cwd !== confirmPath) throw invalid('请明确确认登记的本机绝对路径')
+      return box.plans.apply(saved)
+    }],
+    disableDaily: [['id'], p => box.plans.apply(box.plans.prepare({ kind: 'disableDaily', project: 'work', ...p }))],
     subscriptions: [[], box.subscriptions],
     subscribe: [['project', 'topic', 'kind'], p => box.subscribe(p.project, p.topic, p.kind)],
     unsubscribe: [['project', 'topic'], p => box.unsubscribe(p.project, p.topic)],
@@ -122,7 +131,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   function checkPreview(method) {
-    if (preview && ['retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
+    if (preview && ['enableDaily', 'disableDaily', 'recordProject', 'retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
       throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
   }
   function validate(method, params, keys) {
@@ -133,7 +142,8 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if ((key === 'address' || key === 'terminal' || key === 'event') && !Object.hasOwn(params, key)) continue
       if (method === 'subscribe' && key === 'kind' && !Object.hasOwn(params, key)) continue
       const value = params[key]
-      const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 : fields[key](value)
+      const valid = method === 'emit' && key === 'id' ? text(value) && value.length <= 256 :
+        method === 'recordProject' && key === 'cwd' ? text(value) : fields[key](value)
       if (!Object.hasOwn(params, key) || !valid) throw invalid(`参数 ${key} 无效`)
       input[key] = value
     }
@@ -146,7 +156,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if (error.code === 'inbox_busy' || [5, 13].includes(error.errcode))
         throw new OperationError('inbox_busy', '收件箱繁忙或容量不足，未确认接收，请稍后按原事件号重试')
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
-      if (error instanceof OperationError || (method === 'report' && error.code === 'invalid_input')) throw error
+      if (error instanceof OperationError || (['report', 'recordProject', 'enableDaily', 'disableDaily'].includes(method) && error.code === 'invalid_input')) throw error
       if (error instanceof ProjectError && error.code === 'outcome_unknown')
         throw new OperationError(error.code, `${error.message}（${error.id}）`)
       if (error instanceof ProjectError) throw invalid(error.message)
@@ -168,6 +178,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
   execute.destination = project => invoke('adopt', routes.destination, { project })
   execute.prepare = async request => {
     checkPreview('prepare')
+    if (['register', 'enableDaily', 'disableDaily'].includes(request?.kind)) return box.plans.prepare(request)
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('操作参数无效')
     const { kind, ...params } = request
     if (!['adopt', 'send'].includes(kind) || (kind === 'adopt' && !agentAddress(params.address)))
@@ -178,6 +189,11 @@ export function operations(dir, box, { preview = false, link } = {}) {
   }
   execute.confirm = async (snapshot, actionId) => {
     checkPreview('confirm')
+    if (['register', 'enableDaily', 'disableDaily'].includes(snapshot?.kind)) {
+      const saved = box.plans.apply(snapshot)
+      return { message: snapshot.kind === 'register' ? '项目已登记，未启动或更换 Lead。' :
+        saved.enabled ? `计划 #${saved.id} 已启用，下次 ${saved.nextAt}。` : `计划 #${saved.id} 已停用。` }
+    }
     checkSnapshot(snapshot)
     const deliver = () => invoke('confirm', routes.confirm, snapshot)
     return snapshot.kind === 'send' ? send({ ...snapshot, actionId }, deliver) : deliver()

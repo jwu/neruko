@@ -5,7 +5,8 @@ const status = {
   pending: '待确认', running: '执行中', done: '已完成', cancelled: '已取消', failed: '失败', unknown: '结果未知',
 }
 const pending = row => row.status === 'pending'
-const title = row => row.kind === 'send' ? '发送消息' : '绑定项目'
+const titles = { send: '发送消息', adopt: '绑定项目', register: '登记项目', enableDaily: '启用每日计划', disableDaily: '停用每日计划' }
+const title = row => titles[row.kind]
 // Make terminal controls and directional overrides visible, including in paths.
 const safe = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
   ch => `\\u{${ch.codePointAt(0).toString(16)}}`)
@@ -14,17 +15,19 @@ function details(row, columns, wrap) {
   const project = safe(row.project), address = safe(row.address)
   const send = row.kind === 'send', old = row.previous
   const question = send ? `发送消息给 ${project}（${address}）？`
-    : `${old ? '重新绑定' : '绑定'} ${project} 到 ${address}？`
+    : row.kind === 'adopt' ? `${old ? '重新绑定' : '绑定'} ${project} 到 ${address}？`
+    : `${title(row)} ${project}${row.kind === 'disableDaily' ? ` #${safe(row.planId)}` : ''}？`
   const lines = []
   const confirmation = row.confirmation
   if (confirmation?.level === 'popup') {
     lines.push(`原因  ${safe(confirmation.reason)}`, `影响  ${safe(confirmation.impact)}`)
   }
   lines.push(question, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`)
+  if (row.kind === 'enableDaily' || row.kind === 'disableDaily') lines.push(`每天  ${safe(row.time)}`, `命令  ${safe(row.command)}`)
   if (send) lines.push('确认后立即发送，无法撤回。')
-  else if (old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
+  else if (row.kind === 'adopt' && old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
     `原位置  ${safe(old.machine)} · ${safe(old.cwd)}`, '替换原绑定后，消息将发往新目标。')
-  else lines.push('此前未登记，确认后将绑定此会话。')
+  else if (row.kind === 'adopt') lines.push('此前未登记，确认后将绑定此会话。')
   const body = []
   function append(text, prefix = '') {
     wrap(text, columns - width(prefix)).forEach((part, i) => {
@@ -52,7 +55,8 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
   function report(row) {
     if (!pending(row) && states.get(row.id) !== row.status) {
       const send = row.kind === 'send'
-      const target = `${safe(row.project)} → ${safe(row.address)}${row.result ? ' ' + safe(row.result) : ''}`
+      const destination = row.address ? `${safe(row.project)} → ${safe(row.address)}` : `${title(row)} ${safe(row.project)}`
+      const target = destination + (row.result ? ' ' + safe(row.result) : '')
       receipt = ''
       warnings.delete(row.id)
       // A later send supersedes the previous draft recovery offer, never an uncertain outcome.
@@ -64,7 +68,7 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
       } else if (row.status === 'failed') {
         warnings.set(row.id, send
           ? { message: `发送失败 Ctrl+R 恢复 · ${target}`, retry: row }
-          : { message: `绑定失败 · ${target}` })
+          : { message: `${row.kind === 'adopt' ? '绑定失败' : '操作失败'} · ${target}` })
       } else if (!send || row.status === 'cancelled') receipt = `${status[row.status]} ${target}`
     }
     states.set(row.id, row.status)

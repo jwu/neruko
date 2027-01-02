@@ -3,6 +3,9 @@ import type { actionRisk } from './action-risk.ts'
 export type Submission = { id: number; requestId: string }
 export type FollowUp = 'progress' | 'verify' | 'context'
 export type ActionInput = { project: string } & (
+  | { kind: 'register'; machine: string; cwd: string }
+  | { kind: 'enableDaily'; project: 'work'; time: '23:50'; command: '/daily-note' }
+  | { kind: 'disableDaily'; project: 'work'; id: number }
   | { kind: 'adopt'; address: string; text?: never; taskId?: never; followUp?: never }
   | { kind: 'send'; text: string; taskId?: never; followUp?: never }
   | { kind: 'send'; taskId: string; followUp: 'context'; text: string }
@@ -16,11 +19,18 @@ type Target = Location & {
   address: string
   previous: (Location & { name: string; address: string | null }) | null
   confirmation?: Confirmation
-} & ({ kind: 'send'; text: string } | { kind: 'adopt'; text?: never })
+} & (
+  | { kind: 'send'; text: string }
+  | { kind: 'adopt' | 'register'; text?: never }
+  | { kind: 'enableDaily'; time: string; command: string; text?: never }
+  | { kind: 'disableDaily'; time: string; command: string; planId: number; text?: never }
+)
 
 export type Snapshot = Target & {
   // Snapshots saved before binding generations were introduced omit this field.
   bindingVersion?: number
+  identity?: string
+  generation?: string
   createdMs?: number | null
   boundCreatedMs?: number | null
   piSession?: string

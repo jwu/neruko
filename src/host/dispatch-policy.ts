@@ -49,8 +49,23 @@ export function dispatchPolicy(db: DatabaseSync) {
     return bindings
   }
 
+  // The first investigation or action fixes the mode before any asynchronous work.
+  const investigating = new WeakSet<Binding[]>()
+  const acting = new WeakSet<Binding[]>()
+  function investigate(turn: Submission) {
+    const bindings = active(turn)
+    if (acting.has(bindings)) invalid('本轮已有操作，无法同时调查')
+    investigating.add(bindings)
+    return bindings
+  }
+  function action(turn: Submission) {
+    const bindings = active(turn)
+    if (investigating.has(bindings)) invalid('本轮只读调查不能执行操作')
+    acting.add(bindings)
+    return bindings
+  }
   function stop(taskId: string, turn: Submission) {
-    active(turn)
+    action(turn)
     if (!origin.get(taskId)) invalid('找不到原任务')
     db.prepare('UPDATE dispatch_log SET stopped=CURRENT_TIMESTAMP WHERE task=? AND stopped IS NULL').run(taskId)
     db.prepare(`UPDATE action_requests SET status='cancelled', result='已停止跟进，未执行。'
@@ -64,7 +79,7 @@ export function dispatchPolicy(db: DatabaseSync) {
   }
 
   function plan(input: ActionInput, turn: Submission): Plan | undefined {
-    const bindings = active(turn)
+    const bindings = action(turn)
     if (input.kind === 'adopt') return
     const { project, followUp, taskId, text } = input
     if (followUp === undefined && taskId === undefined)
@@ -87,5 +102,5 @@ export function dispatchPolicy(db: DatabaseSync) {
     if (old && (old.address !== address || old.bindingVersion !== bindingVersion || old.createdMs !== createdMs ||
         old.machine !== machine || old.cwd !== cwd || origin.get(plan.taskId)?.stopped)) invalid('原任务绑定已失效')
   }
-  return { begin, abort, stop, plan, verify, prior: (plan: Plan) => receipt.get(plan.turn.requestId, plan.purpose) }
+  return { begin, abort, stop, plan, verify, investigate, prior: (plan: Plan) => receipt.get(plan.turn.requestId, plan.purpose) }
 }

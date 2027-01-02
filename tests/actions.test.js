@@ -27,7 +27,7 @@ test('待确认内容由 Host 保存，崩溃后只恢复状态，不重试结�
   assert.equal(row.status, 'pending')
   assert.ok(!('createdMs' in row))
   assert.equal((await queue.terminal(snapshot)).id, row.id)
-  assert.deepEqual(Object.keys(queue.model).sort(), ['begin', 'list', 'propose', 'stop'])
+  assert.deepEqual(Object.keys(queue.model).sort(), ['begin', 'lead', 'list', 'propose', 'stop'])
   queue.close()
   queue = openActions(dir, execute)
   assert.deepEqual(queue.model.list(), [row])

@@ -60,7 +60,7 @@ export function projects(db, run) {
     if (!createdMs) throw new ProjectError('无法核对 Herdr 会话创建时间')
     return rows
   }
-  function lookup(address) {
+  function lookup(address, captureSession = false) {
     const live = run('ls', '--json').terminals.filter(t =>
       t?.agent === 'pi' && t.state === 'live' && validAddress(t.address))
     function summary(t, cwd) {
@@ -75,7 +75,9 @@ export function projects(db, run) {
     if (detail?.address !== address) throw new ProjectError('Herdr 会话地址不符')
     if ((detail.agent && detail.agent !== 'pi') || (detail.state && detail.state !== 'live'))
       throw new ProjectError('Herdr 会话状态已改变')
-    return [{ ...summary(target, detail.foreground?.cwd), createdMs: createdTime(detail.created_ms) }]
+    const session = detail.labels?.['pi-herdr-agents.session']
+    return [{ ...summary(target, detail.foreground?.cwd), createdMs: createdTime(detail.created_ms),
+      ...(captureSession && typeof session === 'string' && /^[\w.-]{1,128}$/.test(session) ? { piSession: session } : {}) }]
   }
   function validate(name, machine, cwd) {
     if (![name, machine].every(validProjectName) || !cwd || !isAbsolute(cwd))
@@ -120,10 +122,11 @@ export function projects(db, run) {
   }
   function review(snapshot, peer, confirm = false) {
     const { kind, project, address, previous } = snapshot
-    const target = peer ?? discover(address, true)[0]
+    const target = peer ?? lookup(address, true)[0]
     if (!target) throw new ProjectError('未找到在线 Pi 会话')
     const { machine, cwd, createdMs } = target
     validate(project, machine, cwd)
+    if (!peer && !createdMs) throw new ProjectError('无法核对 Herdr 会话创建时间')
     const current = binding(project)
     const bindingVersion = current?.bindingVersion ?? 0
     if ((confirm && Object.hasOwn(snapshot, 'bindingVersion') && snapshot.bindingVersion !== bindingVersion) ||
@@ -139,10 +142,13 @@ export function projects(db, run) {
     const herdrSend = kind === 'send' && !peer
     if (herdrSend) checkSession(current, createdMs)
     if (!confirm) return { ...snapshot, bindingVersion, machine, cwd, ...(peer ? {} : { createdMs }),
-      ...(herdrSend ? { boundCreatedMs: current.boundCreatedMs } : {}) }
+      ...(herdrSend ? { boundCreatedMs: current.boundCreatedMs } : {}),
+      ...(herdrSend && target.piSession ? { piSession: target.piSession } : {}) }
     if (machine !== snapshot.machine || cwd !== snapshot.cwd || createdMs !== snapshot.createdMs)
       throw new ProjectError('会话或位置已改变，请重新核对')
     if (kind === 'adopt') return bind(project, target, current)
+    if (snapshot.piSession && snapshot.piSession !== target.piSession)
+      throw new ProjectError('Pi 会话已改变，请重新核对')
     if (peer) return peer
     return send(address, snapshot.text)
   }

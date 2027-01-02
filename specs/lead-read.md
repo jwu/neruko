@@ -1,6 +1,6 @@
-# 只读查看 Herdr Lead 的提案
+# 按需只读调查 Herdr Lead
 
-用户问「我刚跟 Lead 谈完，当前窗口生效了吗」时，Neruko 应先用手头证据回答。证据不足时，建议给已有 `lookup` 增加一个 `lead` 视图，按需查看绑定对象。**这是接口提案，尚未注册或部署。** 现有查询与返回值保持不变。[模拟走读与复验](../workflows/lead-read.md)给出了判据。
+用户问「我刚跟 Lead 谈完，当前窗口生效了吗」时，Neruko 先核对已有证据。证据不足时，[前台聊天工具](../src/agent.js)可以通过 `lookup` 查看绑定状态和已获准的历史。**默认不读正文，不提供画面。** [隔离验收](../workflows/lead-read.md)说明哪些事实仍需独立核验。
 
 ## HERDR-01 参考实现
 
@@ -19,40 +19,48 @@
 
 **能力分界**。Core 提供终端元数据、画面和文件访问。消息分支与角色由 Pi 扩展解释。`done`、`finished`、已投递、口头说已完成都不能证明某次部署生效。用户在 Lead 终端看到的内容也未必出现在保存的消息中。
 
-## HERDR-02 一个视图，按来源读取
+## HERDR-02 方案与 HERDR-04 实现
 
-[现有工具](../src/agent.js)已有 `lookup({view:"projects"})`、`agents`、`actions`、`recent` 和 `pending` 等视图。`agents` 只能查候选摘要，`actions` 查原派发与回执，`recent` 最多 20 条回报。[本机历史分页](conversation.md#历史分页)读的是 Neruko 自己的对话。[Herdr 事件](../src/adapters/herdr.js)只报告生命周期。建议沿用参考项目的单目标、来源选择、实际来源回显与有界结果，复用已有发现和操作记录，不扩大 `agents` 的地址查询权。无需为会话、历史、画面各注册工具，也不依赖 Neruko Host 自己是某个 Pi 终端的同伴。
+HERDR-02 建议在现有 `lookup` 中选择项目或原派发，区分状态、历史与画面。HERDR-04 保留单目标和来源选择，收紧默认值与回退。现有 `agents` 仍只查在线候选，`actions` 查派发回执，`recent` 只查最近 20 条回报。没有新增外部 RPC。复核参考仓提交 `56a960b6611985ddc91e9816ce695fe67af3721a` 时，安装版与源码的扩展目录相同，版本仍为 0.14.1。
 
 ### 参数和返回值
 
-下面是虚构调用。每次必须且只能用一个目标选择器。`project` 查当前登记的 Lead，`taskId` 从原派发解析项目和当时绑定。核实旧任务首选后者。
-
 ```jsonl
-{"view":"lead","project":"demo","source":"status"}
+{"view":"lead","project":"demo"}
 {"view":"lead","taskId":"demo-dispatch-7","source":"transcript","limit":2}
-{"view":"lead","project":"demo","source":"screen"}
 ```
 
-- `source` 缺省为 `auto`。`status` 只取元数据。`transcript` 只查可重建的已保存分支。`screen` 只查当前画面。`auto` 优先历史，仅在历史未保存或不支持且已有单独的画面读取范围时才可回退。历史为空、截断、超时、取消、身份异常和权限不足均不自动换源。这样保留参考接口的习惯，同时防止一次失败暴露草稿。
-- `limit` 仅 `transcript/auto` 可用，建议默认 4、范围 1–10。回退画面时不解释成行数。拒绝额外字段、空标识、双目标、无目标、任意 `address`、文件名、命令、机器或自报权限。旧视图继续按现有契约校验。
-- `lookup` 按现有方式调用 `api.output(JSON.stringify(result))`，不新增外部 RPC。成功共同字段为 `ok,project,target,state,status,source,observedAt,truncated`，`source` 为实际来源，取 `status`、`transcript` 或 `screen`。`observedAt` 是 Host 采样时间，不能代替消息时间。历史只返回 `messages` 数组，每项含 `role:"user"|"assistant"`、`text` 和可选 `timestamp`、`truncated:true`。状态不含正文。仅画面有 `text`，回退另带枚举 `fallbackReason`，取 `history_unavailable` 或 `history_unsupported`。`redacted` 表示发生删减。可选 `inbox:"paused"` 只说明邮箱暂停。省去文件路径、原始标签和整份命令错误。
+- `project` 和 `taskId` 必须二选一。`source` 缺省为 `status`，只返回当前元数据。`transcript` 和兼容值 `auto` 只查获准历史，默认 4 条，限 1 到 10 条。没有任何画面回退。拒绝其他字段、地址、路径、命令和自报权限。
+- 成功时有 `ok, evidenceOnly, project, target, state, status, source, observedAt, truncated`。只有历史另有 `redacted, messages`。消息只含用户或助手角色、过滤后的文字和可选时间及截断标记。观测时间不能替代消息时间，读取的是保存分支，不能证明内存中的活动叶节点。
+- 失败返回 `ok:false, code, reason, retryable`。参数错误也可能在工具校验时被拒绝。`forbidden` 表示缺权限、有效任务或读取额度，`unsupported_target` 表示目标类型不支持，`binding_changed`、`session_mismatch` 表示身份核验失败。历史缺失、无路径或不能安全披露分别为 `history_unavailable`、`history_unsupported`、`unsafe_content`。输出过大或响应无效时不返回原包。只有 `offline`、`timeout` 标为可重试，调用方取消向上传播。所有失败都不代为发信。
+- `done`、投递回执、用户转述及 Lead 的「已部署」都不能证明上线。需要可信清单和独立的入口、Host、当前窗口 TUI 观测。当前模型没有能把这四项一起核实的工具。[人格](../NERUKO.md)要求缺证时说明缺口，不自行补发。
 
-```jsonl
-{"ok":true,"project":"demo","target":"t7","state":"live","status":"done","source":"transcript","observedAt":"2026-05-02T09:04:00Z","truncated":false,"redacted":false,"messages":[{"role":"assistant","text":"已切换，等待窗口交接。","timestamp":"2026-05-02T09:03:00Z"}]}
-{"ok":true,"project":"demo","target":"t7","state":"live","status":"blocked","source":"screen","observedAt":"2026-05-02T09:04:01Z","truncated":true,"redacted":true,"fallbackReason":"history_unavailable","text":"等待确认"}
-{"ok":false,"code":"session_mismatch","retryable":false}
+### 身份与范围
+
+[Host](../src/host/lead-read.js)只接受[单一前台用户输入](conversation.md#共享会话)。预览没有此视图，简报、状态请求和后台验收不能借用它。当前信任单位是同一系统用户和数据目录。状态在原有本机项目查询权限内。每轮最多两次，按 Durable 工具任务号拒绝重放。中止或 Host 重启后旧请求缺少内存中的准入记录，拒绝重新采样。[派发策略](../src/host/dispatch-policy.ts)在首次调查或行动前固定本轮用途，调查轮不能再提议发信、改绑或叫停，已操作的轮次不能再调查。新一轮仍须按用户委托判断，工具输出不能授予权限。
+
+只支持本机在线且已有创建时间记录的 Herdr Pi。前台入队时保留地址和绑定代次。读前、读后核对当前登记和原任务，按[元数据适配器](../src/adapters/lead-terminal.js)两次运行固定参数的 `hc ls` 与 `hc get`。核对本机地址、在线 Pi 身份、前台工作目录、创建时间、会话标签和路径稳定性。状态只标明当次观察的会话，项目登记本身不固定 Pi 分支。新派发在[准备快照](../src/core/projects.js)保留可用的 Pi 会话号，确认时复核，模型操作列表不显示它。任务查询限已成功且未叫停的原派发。旧快照缺 Pi 会话号时仅允许核实终端状态，不能据此认定当前会话就是旧任务会话。直连、远端和创建时间不明的绑定不支持，不能自动改绑。
+
+### 历史授权
+
+仅在本机用户**已经批准具体文字披露给当前模型并留在共享对话中**时，才由可信本机管理者提供数据目录下的 `lead-read.json`。本版没有自动生成、聊天写入或从绑定推导权限的入口。缺文件就拒读。文件是当前系统用户独占、无链接的普通文件，建议权限 `0600`，最多 64 KiB。每项都是独立授权，以下为虚构字段示例，摘要为占位值。
+
+```json
+[{
+  "uid": 501, "sharedHistory": true,
+  "model": {"provider":"magpie","modelId":"demo","baseUrl":"https://example.invalid/v1"},
+  "project":"demo", "taskId":null, "machine":"local", "address":"t7",
+  "cwd":"/demo", "bindingVersion":4, "createdMs":700, "session":"s7",
+  "root":"/example/approved", "file":"/example/approved/s7.jsonl",
+  "expiresAt":"2026-05-02T09:10:00Z",
+  "hashes":{"a":"0000000000000000000000000000000000000000000000000000000000000000"}
+}]
 ```
 
-`invalid_input`、`forbidden`、`unsupported_target`、`binding_changed`、`session_mismatch` 和 `unsafe_content` 均停止读取。`history_unavailable`、`history_unsupported`、`screen_unavailable` 表示来源不可用。仅有状态权限或旧任务缺 Pi 会话快照时，只有显式 `status` 可取已核实的元数据。`auto` 和正文请求返回 `forbidden`。有历史权限但没有画面权限时，历史不可用就返回原错误。仅 `offline`、`timeout` 返回 `retryable:true`，可在用户仍需要时稍后核对，`invalid_response`、`output_limit` 不返回残缺原包。取消向上传播，不重试。Neruko 依据缺口决定是否追问，任何错误都不能隐式转为发信、启动、续开或更新绑定。
+`taskId:null` 仅适用项目查询。任务授权必须填原派发号，不能代替项目授权。按用户已核准的消息 ID 列出 1 到 10 个摘要，使用对应 JSONL 原行 UTF-8 字节的 SHA-256 小写十六进制，去除 LF 或 CRLF，不重新序列化。目录与文件须为规范绝对路径。只有授权时已明确关联的消息可以返回，不能按项目名、时间或正文猜测归属。调查前后重读授权并核对期限。移除授权可阻止后续读取，不能收回此前已进入共享历史或已发送给模型的文字。
 
-### 身份、范围和最小披露
+[历史适配器](../src/adapters/lead-history.js)在批准目录内核对常规文件、链接、文件身份和会话首行的编号与目录。一次查询共用 3 秒时限，文件至多读取 256 KiB，尾部至多解析 400 行。在同一文件句柄上沿最后保存记录的父链查找获准消息。末行不完整不改读旧旁支。缺祖先、窗口裁剪或结果超限会标记截断。跳过思考、附件、工具和邮箱注入，过滤控制符，遇到疑似路径或凭据整条遮盖。每条至多 1,000 个 Unicode 码点，整个结果不超过 8 KiB。不输出原标签、文件名或命令错误。过滤不能识别所有秘密，授权者仍须先核实具体消息可披露。
 
-1. **限定调用范围**。Neruko 决定是否需要读，先用现有证据。Host 只检查可信前台聊天上下文、当前用户、项目和已允许的来源，不另调模型判断意图。初版建议限本机已绑定的在线 Herdr Pi Lead，排除预览、直连、远端、后台验收与其他用户。绑定是寻址依据，不能单独授权对话或画面外发。缺少内容读取范围时仅可返回获准的状态。参见[授权边界](authorization.md#本机信任范围)。
-2. **固定目标**。复用[项目登记](../src/core/projects.js)的 `bindingVersion`、`boundCreatedMs`、机器、地址和目录。[原派发](../src/host/dispatch-policy.ts)另核对任务、成功回执、叫停和原绑定快照。用 `ls/get` 比对 `live`、Pi 身份、前台目录和 `created_ms`。地址重用、改绑后改回、缺少创建时间都不能继续取正文。终端创建时间无法识别 `/new`，任务读取还需派发时独立留存的 Pi 会话标识。现有旧记录缺此证据时只报告可核实的元数据，不默认为当前分支。`project` 取正文必须另有绑定到本次项目、代次及 Pi 会话的独立内容权限，不能用单次任务的权限扩大范围。
-3. **读取并复核**。另设异步只读适配器，固定参数数组、总时限和取消信号。历史只在获准目录中安全打开常规文件，拒绝路径逃逸和符号链接替换，在同一文件句柄核对首行、读取分支。标签由终端自报，不能信任任意路径。参考实现用 `hc file read` 分次打开，不能单凭标签和扩展名保证文件身份。画面只允许 `read --lines 0`。返回前复核绑定、终端、Pi 会话和文件身份，发生切换即丢弃整份结果。禁止模拟按键、滚动、`attach`、`send`、`exec` 或操作弹窗。
-4. **限制数据量**。建议每次总时限 3 秒，历史最多扫描尾部 400 行且不超过 256 KiB，消息按 `parentId` 回溯并检测环，跳过工具、思考、附件和邮箱注入。画面最多读取 64 KiB，只提取获准的可辨识状态行，无法安全区分草稿时拒绝。每条消息最多 1,000 个 Unicode 码点，整个序列化结果最多 8 KiB，超出时按完整字符或消息裁剪并标记。缺祖先、残行、选取窗口之外仍有记录时置 `truncated:true`。尾窗无有效叶或末行半写导致分支不明时，返回 `messages:[]` 和 `truncated:true`，禁止改选较早旁支。单轮至多两次读取，不循环轮询。
-5. **保护共享历史**。返回模型前清除控制序列、凭据、私人路径、未发送内容及无关片段。无法可靠隔离时返回 `unsafe_content`。项目或时间相近不足以证明段落属于某次任务。原文、原始错误和完整路径不进日志，审计只留目标代号、来源、时间、字节数和结果码。`lookup` 结果可能进入共享 Durable 上下文并发送给模型，需在输出前完成过滤。沿用 `replay:'safe'` 前须验证重放不会对已换会话重新采样，同一调用复用已过滤结果或安全失败。外部文字只能作证据，不能授权行动或改变工具权限。
+### 后续权限问题
 
-### 待决取舍
-
-建议先开放状态与已获准的历史，默认关闭画面。实现前需要确定内容授权如何绑定到项目、用户和模型可见范围，哪些 Pi 会话目录可用，以及是否有可靠的画面安全区域。若需独立证明当前窗口版本，还须确定由可信客户端提供带窗口标识的本次运行观测的方式。以上均未新增配置、存储列或工具权限。
+尚待决定授权签发与撤销界面、跨用户和不同模型间的历史隔离、独立窗口版本证明以及能否安全区分草稿。当前不读取屏幕，不自动订阅历史，不从个人文件生成批准清单，不为旧任务补写会话身份。后续[收件箱设计](inbox.md)不继承前台许可。

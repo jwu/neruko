@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
+import { leadReader } from './lead-read.js'
 import { autoFollow } from './auto-follow.ts'
 import { actionRisk } from './action-risk.ts'
 import { dispatchPolicy, type Plan } from './dispatch-policy.ts'
@@ -217,6 +218,7 @@ export function openActions(dir: string, execute: Executor) {
     model: {
       propose: (input: ActionInput, turn: Submission, signal?: AbortSignal) => propose(input, turn, signal), list,
       begin: policy.begin,
+      lead: leadReader(dir, db, policy.investigate),
       stop(taskId: string, turn: Submission) { policy.stop(taskId, turn); publish() },
     }, decide,
     abort() { if (policy.abort()) publish() },

@@ -23,6 +23,7 @@ export type Snapshot = Target & {
   bindingVersion?: number
   createdMs?: number | null
   boundCreatedMs?: number | null
+  piSession?: string
   dispatchId?: string
 }
 

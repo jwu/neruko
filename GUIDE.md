@@ -256,6 +256,8 @@ NERUKO_HOME=/path/to/neruko/.data NERUKO_AGENT_PROJECT=blog \
 
 用 `/send blog 目前进度如何？` 发信。直连回执里的 `id` 用来核对结果，收到回执只表示 Pi 接收了消息。对方调用 `neruko_report` 后，可在 `/inbox` 查看带同一编号的回报。普通对话不会自动转发。断线、超时或没有回报时，先核实对方是否已处理，再决定是否重发。
 
+如果你刚和 Lead 直接沟通过，可以问「帮我核对 demo 的 Lead 状态，只查不发信」。Neruko 可以静默核对本机已绑定的在线 Pi，不会打开终端画面。查看保存的对话还需要[独立的内容授权](specs/lead-read.md#历史授权)，默认没有。Lead 说已部署或显示完成时，仍需核对安装入口、运行中的 Host 和当前窗口版本。
+
 ### 3. 订阅
 
 `/subscribe blog hc.blocked ask` 将该项目的阻塞事件列为待决。`/subscribe blog hc.done info` 只留档。`/subscriptions` 查看规则。一个项目可有多条订阅，也可完全不订阅。项目名和事件名精确匹配，同一对名称再次订阅会更新处理方式。只处理到达时已订阅的事件，已接收的事件按项目、事件名、来源 ID 去重。

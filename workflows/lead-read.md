@@ -1,6 +1,6 @@
 # 验证 Herdr Lead 只读调查
 
-HERDR-03 用虚构数据推演可用证据，HERDR-05 复验[已实现的读取范围](../specs/lead-read.md)。测试仅使用临时授权、虚构 JSONL、模拟模型和替身命令。禁止用私人文件、终端画面或真实项目试探权限。
+HERDR-03 用虚构数据推演可用证据，HERDR-05、HERDR-07 复验[已实现的读取范围](../specs/lead-read.md)。自动化测试只使用临时 HOME 和项目拒读列表、虚构 JSONL、模拟模型和替身命令。禁止用私人文件、终端画面或真实项目试探权限。
 
 ## 核对参考工具
 
@@ -28,7 +28,7 @@ env -i HOME="$box/home" TMPDIR="$box/" PATH=/nonexistent "$bun" test tests/hc-to
 | --- | --- | --- |
 | 09:00 | `lookup({view:"recent"})` | 候选摘要 H 通过，包含选区和播报两项，实跑 A，尚未部署。只能说明当时状态 |
 | 09:01 | `lookup({view:"actions",taskId:"demo-dispatch-7"})` | 原任务投递成功，用户后来与 Lead 的直接交流未必经过 Neruko |
-| 09:03 | `lookup({view:"lead",taskId:"demo-dispatch-7",source:"transcript",limit:2})` | 假设原派发有 Pi 会话快照且获准披露该条。已核对身份的助手回答「部署好了」。这是 Lead 的陈述。读取时间即使更新，也不改变消息的证据等级 |
+| 09:03 | `lookup({view:"lead",taskId:"demo-dispatch-7",source:"transcript",limit:2})` | 假设原派发有 Pi 会话快照、与当前会话匹配且项目没有关闭历史。已核对身份的助手回答「部署好了」。这是 Lead 的陈述。读取时间即使更新，也不改变消息的证据等级 |
 | 09:04 | 独立的模拟发布清单 | 提交 B 的文件集合对应摘要 H，包含两项改动。安装入口已指 B。不能由此推出已启动的进程也切换了 |
 | 09:05 | 独立的模拟运行观测 | 同机同数据目录的 Host 版本 RPC 为 B，当前 `w2` 的 TUI 进程加载 B，旧 `w1` 仍为 A。核对的是 `w2` |
 
@@ -42,7 +42,7 @@ env -i HOME="$box/home" TMPDIR="$box/" PATH=/nonexistent "$bun" test tests/hc-to
 | 输入变化 | 预期结果 |
 | --- | --- |
 | `status` 返回 `live/done`，收件箱没有新结果 | 只能说 Pi 自报本轮结束。不能宣布部署成功，也不自动发进度询问 |
-| 已授权但历史文件缺失，显式 `transcript` 或 `auto` | 返回 `history_unavailable`，画面读取次数为零。缺文件标签时返回 `history_unsupported` |
+| 绑定匹配但历史文件缺失，显式 `transcript` 或 `auto` | 返回 `history_unavailable`，画面读取次数为零。缺文件标签时返回 `history_unsupported` |
 | 历史成功但为空，或只剩部分分支 | 空结果不换源。缺父节点、末行半写或命中预算时标记不完整。不能声称从未沟通过 |
 | 请求 `screen` 或用 `address` 指定目标 | 工具参数校验或读取入口拒绝。不得滚屏、按键或补读隐藏内容 |
 | 模拟可信观测改为 Host B、`w2` 的 TUI A | 明确告知前后端版本不同，当前窗口尚未全部生效。不得自行重启 |
@@ -61,5 +61,5 @@ just check-index
 just check
 ```
 
-3. **核对历史授权**。按[读取测试](../tests/lead-read.test.js)建临时授权和两个虚构消息，只允许其中一个 ID 和原行摘要。先以项目查询，再单独建立有成功回执的任务授权。删除文件、改变授权中的用户或模型端点、换绑再换回、在第二次取元数据时替换文件、撤权和叫停均不能返回文字。用[历史测试](../tests/lead-history.test.js)核对首行、父链、链接、残行、凭据和截断。用[终端测试](../tests/lead-terminal.test.js)核对超时与取消。若结果带原路径或泄露未授权文字，停止发布并核对文件打开、摘要与最终复核顺序。
-4. **核对安装和回退**。按[部署流程](deploy.md)核对入口、运行中 Host 与当前 TUI。在安装目录运行 `node --test tests/lead-*.test.js tests/projects.test.js tests/neruko.test.js tests/actions.test.js tests/dispatch-policy.test.js tests/auto-follow.test.js`。`tests/version.test.js` 中有两例要求当前进程没有安装标记，只在开发仓或未写入版本标记的隔离副本运行。不要移除正式安装标记。只回报本次实际核实的状态与历史能力。无授权时不为验收签发个人权限。旧版不支持此视图，回退时保留原派发快照和绑定，不反填历史会话，不恢复被撤销的授权。
+3. **核对历史授权**。按[读取测试](../tests/lead-read.test.js)使用临时标准 Pi 项目目录。不要创建授权文件。先按项目、再按有效原任务查询。用 `limit:1` 核对只返回最后一条可用正文。向临时数据目录写入权限为 `0600` 的 `lead-read.json`，内容为 `{"deny":["demo"]}`，项目和任务都应拒读，状态仍可查。移除该项目后复查。另测读取期间撤销、解绑再绑回、切换会话、其他用户、跨项目路径和首行目录不符、替换文件、叫停及旧任务缺快照。核对[历史测试](../tests/lead-history.test.js)中的链接、残行、敏感文字和截断，检查[终端测试](../tests/lead-terminal.test.js)中的超时与取消。伪造指令不得触发行动。
+4. **核对安装和回退**。按[部署流程](deploy.md)核对入口、运行中 Host 与当前 TUI。在安装目录运行 `node --test tests/lead-*.test.js tests/projects.test.js tests/neruko.test.js tests/actions.test.js tests/dispatch-policy.test.js tests/auto-follow.test.js`。`tests/version.test.js` 中有两例要求当前进程没有安装标记，只在开发仓或未写入版本标记的隔离副本运行。不要移除正式安装标记。只回报本次实际核实的状态与历史能力。只有用户明确要求实机验收时，才对指定的已绑定项目做一次最小只读核验。使用安装版读取器及只读数据库连接，历史限一条，不经模型，不写入对话，只输出状态、条数和是否匹配。不得打印原始返回值、路径、正文或标签。回退到逐条授权版时保留当前拒读配置、原派发快照和绑定，不反填历史会话，不恢复已撤销的授权。

@@ -1,5 +1,4 @@
 import { isUtf8 } from 'node:buffer'
-import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { isAbsolute, normalize, sep } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -10,18 +9,23 @@ const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
 class HistoryError extends Error {}
 
 async function inspect(file, root, signal) {
+  const uid = process.getuid?.()
+  if (!Number.isSafeInteger(uid) || uid < 0) throw new HistoryError('forbidden')
   // Check each directory even when the last component is missing or a dangling link.
   for (let end = root.length; end !== -1; end = file.indexOf(sep, end + 1)) {
     signal?.throwIfAborted()
-    if (!(await fs.lstat(file.slice(0, end))).isDirectory()) throw new HistoryError('forbidden')
+    const dir = await fs.lstat(file.slice(0, end))
+    if (!dir.isDirectory() || dir.uid !== uid) throw new HistoryError('forbidden')
   }
   const stat = await fs.lstat(file, { bigint: true })
-  if (!stat.isFile() || stat.nlink !== 1n || await fs.realpath(file) !== file) throw new HistoryError('forbidden')
+  if (!stat.isFile() || stat.uid !== BigInt(uid) || stat.nlink !== 1n || await fs.realpath(file) !== file) {
+    throw new HistoryError('forbidden')
+  }
   return stat
 }
 
 function verify(before, after) {
-  if (['dev', 'ino', 'size', 'ctimeNs', 'mtimeNs', 'nlink'].some(key => before[key] !== after[key])) {
+  if (['dev', 'ino', 'uid', 'size', 'ctimeNs', 'mtimeNs', 'nlink'].some(key => before[key] !== after[key])) {
     throw new HistoryError('session_mismatch')
   }
 }
@@ -102,15 +106,11 @@ function extract(row, result) {
   return message
 }
 
-function branch({ rows, truncated }, { ids, hashes, limit = 4 }) {
+function branch({ rows, truncated }, limit) {
   const result = { messages: [], redacted: false, truncated }
-  const approved = new Set(ids)
   const entries = new Map()
   for (const line of rows) {
     const row = parse(line.toString('utf8'))
-    if (approved.has(row?.id) && createHash('sha256').update(line).digest('hex') !== hashes?.[row.id]) {
-      throw new HistoryError('unsafe_content')
-    }
     if (row?.type === 'session') throw new HistoryError('session_mismatch')
     if (typeof row?.id !== 'string' || !row.id.trim() || typeof row.type !== 'string' ||
         !(row.parentId === null || typeof row.parentId === 'string' && row.parentId.trim())) {
@@ -132,7 +132,7 @@ function branch({ rows, truncated }, { ids, hashes, limit = 4 }) {
       result.truncated = true
       break
     }
-    if (!full && approved.has(id)) {
+    if (!full) {
       const message = extract(row, result)
       if (message) {
         result.messages.unshift(message)
@@ -163,7 +163,7 @@ export async function readLeadHistory(options) {
       verify(before, await handle.stat({ bigint: true }))
       const window = await readWindow(handle, Number(before.size), options)
       signal?.throwIfAborted()
-      const result = branch(window, options)
+      const result = branch(window, limit)
       try { await options.beforeVerify?.() } catch (error) {
         callbackError = error
         throw error

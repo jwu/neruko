@@ -1,5 +1,6 @@
-import { constants, closeSync, fstatSync, openSync, readSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { constants, closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { validAddress, validProjectName } from '../core/projects.js'
 import { inspectLead } from '../adapters/lead-terminal.js'
@@ -56,34 +57,54 @@ function target(db, bindings, { project, taskId }) {
   return { ...current, taskId: taskId ?? null, piSession: original?.piSession }
 }
 
-// This file is supplied by the local owner, never written by lookup, an event or a model.
-// A grant covers exact immutable message bytes and disclosure to the shared model context.
-function grant(dir, binding, model) {
+function directoryIdentity(dir) {
+  try {
+    const stat = statSync(dir, { bigint: true })
+    if (stat.isDirectory() && stat.uid === BigInt(process.getuid())) return [stat.dev, stat.ino]
+  } catch { /* An unverifiable directory cannot authorize history. */ }
+}
+
+// Only absence within the original data directory opts into the default.
+function checkHistory(dir, identity, { project, taskId, piSession }) {
+  if (!identity || !isDeepStrictEqual(identity, directoryIdentity(dir))) refuse('forbidden')
+  if (taskId && !piSession) refuse('forbidden')
+  if (typeof process.getuid !== 'function' || !constants.O_NOFOLLOW) refuse('forbidden')
   let fd
   try {
-    const uid = process.getuid()
     fd = openSync(join(dir, 'lead-read.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || (stat.mode & 0o077) || stat.size > 65536) return
+    if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077) || stat.size > 65536)
+      refuse('forbidden')
     const bytes = Buffer.alloc(stat.size)
-    if (readSync(fd, bytes) !== bytes.length) return
-    const grants = JSON.parse(bytes.toString('utf8'))
-    if (!Array.isArray(grants)) return
-    const { piSession, ...scope } = binding
-    if (binding.taskId && !piSession) return
-    return grants.find(g => g && g.uid === uid && g.sharedHistory === true && isDeepStrictEqual(g.model, model) &&
-      Object.entries(scope).every(([key, value]) => g[key] === value) &&
-      typeof g.session === 'string' && /^[\w.-]{1,128}$/.test(g.session) && (!piSession || piSession === g.session) &&
-      typeof g.expiresAt === 'string' && Date.parse(g.expiresAt) > Date.now() &&
-      isAbsolute(g.root) && isAbsolute(g.file) && g.hashes && !Array.isArray(g.hashes) && typeof g.hashes === 'object' &&
-      Object.keys(g.hashes).length > 0 && Object.keys(g.hashes).length <= 10 &&
-      Object.entries(g.hashes).every(([k, v]) => /^[\w.-]{1,128}$/.test(k) && typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)))
-  } catch { return undefined } finally { if (fd !== undefined) closeSync(fd) }
+    if (readSync(fd, bytes) !== bytes.length) refuse('forbidden')
+    const raw = bytes.toString('utf8')
+    const policy = JSON.parse(raw)
+    // Legacy positive grants cannot extend the current session's scope.
+    if (Array.isArray(policy) && policy.every(g => g?.sharedHistory === true && g.hashes &&
+        !Object.hasOwn(g, 'deny') && validProjectName(g.project))) return
+    // A deny list has one key and project names cannot contain colons. Count
+    // separators before accepting JSON.parse's last-write-wins representation.
+    if (!Array.isArray(policy?.deny) || Object.keys(policy).length !== 1 || raw.split(':').length !== 2 ||
+        !policy.deny.every(validProjectName) || policy.deny.includes(project)) refuse('forbidden')
+  } catch (error) {
+    if (fd !== undefined || error.code !== 'ENOENT') refuse('forbidden')
+  } finally { if (fd !== undefined) closeSync(fd) }
+}
+
+// Mirror Pi's default session directory encoding. A terminal label is not a file capability.
+function sessionRoot({ file, session, cwd }) {
+  if (!file) refuse('history_unsupported')
+  const directory = '--' + resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-') + '--'
+  const root = join(homedir(), '.pi', 'agent', 'sessions', directory)
+  if (dirname(file) !== root || !/^[\w.-]{1,128}$/.test(session) ||
+      !basename(file).endsWith('_' + session + '.jsonl')) refuse('session_mismatch')
+  return root
 }
 
 export function leadReader(dir, db, active, inspect = inspectLead, history = readLeadHistory) {
+  const identity = directoryIdentity(dir)
   const calls = new WeakMap()
-  return async (input, turn, callId, model, cancellation) => {
+  return async (input, turn, callId, cancellation) => {
     const deadline = AbortSignal.timeout(3000)
     const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline
     try {
@@ -97,21 +118,19 @@ export function leadReader(dir, db, active, inspect = inspectLead, history = rea
       const source = validate(input)
       const binding = target(db, bindings, input)
       const { project, address, cwd, createdMs, piSession } = binding
-      const permission = source === 'transcript' && grant(dir, binding, model)
-      if (source === 'transcript' && !permission) refuse('forbidden')
+      const transcript = source === 'transcript'
+      if (transcript) checkHistory(dir, identity, binding)
       function recheck() {
         signal.throwIfAborted()
         if (active(turn) !== bindings || !isDeepStrictEqual(binding, target(db, bindings, input))) refuse('binding_changed')
-        if (permission && !isDeepStrictEqual(permission, grant(dir, binding, model))) refuse('forbidden')
+        if (transcript) checkHistory(dir, identity, binding)
       }
       async function sample() {
         const peer = await inspect(address, signal)
         recheck()
         if (peer.address !== address || peer.machine !== 'local' || peer.cwd !== cwd) refuse('binding_changed')
-        if (peer.createdMs !== createdMs || !peer.session || (piSession && peer.session !== piSession) ||
-            (permission && peer.session !== permission.session)) refuse('session_mismatch')
-        if (permission && !peer.file) refuse('history_unsupported')
-        if (permission && peer.file !== permission.file) refuse('session_mismatch')
+        if (peer.createdMs !== createdMs || !peer.session || (piSession && peer.session !== piSession))
+          refuse('session_mismatch')
         return peer
       }
       const first = await sample()
@@ -120,9 +139,9 @@ export function leadReader(dir, db, active, inspect = inspectLead, history = rea
         last = await sample()
         if (last.session !== first.session || last.file !== first.file) refuse('session_mismatch')
       }
-      if (permission) {
-        content = await history({ file: first.file, root: permission.root, session: first.session,
-          cwd, hashes: permission.hashes, ids: Object.keys(permission.hashes), limit: input.limit ?? 4, signal, beforeVerify })
+      if (transcript) {
+        content = await history({ file: first.file, root: sessionRoot(first), session: first.session,
+          cwd, limit: input.limit ?? 4, signal, beforeVerify })
       } else await beforeVerify()
       recheck()
       const result = { ok: true, evidenceOnly: true, project, target: address, state: 'live', status: last.status,

@@ -62,4 +62,4 @@ just check
 ```
 
 3. **核对历史授权**。按[读取测试](../tests/lead-read.test.js)建临时授权和两个虚构消息，只允许其中一个 ID 和原行摘要。先以项目查询，再单独建立有成功回执的任务授权。删除文件、改变授权中的用户或模型端点、换绑再换回、在第二次取元数据时替换文件、撤权和叫停均不能返回文字。用[历史测试](../tests/lead-history.test.js)核对首行、父链、链接、残行、凭据和截断。用[终端测试](../tests/lead-terminal.test.js)核对超时与取消。若结果带原路径或泄露未授权文字，停止发布并核对文件打开、摘要与最终复核顺序。
-4. **核对安装和回退**。按[部署流程](deploy.md)核对入口、运行中 Host 与当前 TUI。在安装目录重跑以上 Node 测试。只回报本次实际核实的状态与历史能力。无授权时不为验收签发个人权限。旧版不支持此视图，回退时保留原派发快照和绑定，不反填历史会话，不恢复被撤销的授权。
+4. **核对安装和回退**。按[部署流程](deploy.md)核对入口、运行中 Host 与当前 TUI。在安装目录运行 `node --test tests/lead-*.test.js tests/projects.test.js tests/neruko.test.js tests/actions.test.js tests/dispatch-policy.test.js tests/auto-follow.test.js`。`tests/version.test.js` 中有两例要求当前进程没有安装标记，只在开发仓或未写入版本标记的隔离副本运行。不要移除正式安装标记。只回报本次实际核实的状态与历史能力。无授权时不为验收签发个人权限。旧版不支持此视图，回退时保留原派发快照和绑定，不反填历史会话，不恢复被撤销的授权。

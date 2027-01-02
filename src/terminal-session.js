@@ -118,7 +118,7 @@ export async function terminalSession(observe) {
     async decideAction(id, approve) {
       if (!current) throw Error('连接已断开，请等待重连后再确认')
       const kind = actions.value.find(row => row.id === id)?.kind
-      if (['register', 'enableDaily', 'disableDaily'].includes(kind))
+      if (['register', 'enableDaily', 'disableDaily', 'runNow'].includes(kind))
         return current.call('decideManagement', { id, approve })
       return current.decideAction(id, approve)
     },

@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validProjectName } from './projects.js'
+import { inspectDiary, targetDate } from './diary.js'
 import { dailyPlans } from './daily-plans.js'
 
 function invalid(message) {
@@ -39,7 +40,7 @@ function workIdentity(cwd) {
   invalid('无法核实 work 项目内的 /daily-note 模板')
 }
 
-export function planManager(db, registry, clock) {
+export function planManager(db, registry, clock = Date.now) {
   const version = project => Number(db.prepare('SELECT version FROM binding_versions WHERE name=?').get(project)?.version ?? 1)
   function verify(saved) {
     const project = registry.get('work')
@@ -51,7 +52,7 @@ export function planManager(db, registry, clock) {
   const plans = dailyPlans(db, verify, clock)
   function prepare(input) {
     const { kind, project } = input
-    const keys = { register: ['machine', 'cwd'], enableDaily: ['time', 'command'], disableDaily: ['id'] }
+    const keys = { runNow: ['command', 'argument'], register: ['machine', 'cwd'], enableDaily: ['time', 'command'], disableDaily: ['id'] }
     if (!validProjectName(project) || !Object.hasOwn(keys, kind) ||
         Object.keys(input).some(key => !['kind', 'project', ...keys[kind]].includes(key))) invalid('登记或计划参数无效')
     const current = registry.list().find(row => row.name === project)
@@ -65,6 +66,16 @@ export function planManager(db, registry, clock) {
       return { ...base, machine: input.machine, ...location }
     }
     if (project !== 'work') invalid('只允许 work 的日记计划')
+    if (kind === 'runNow') {
+      if (input.command !== '/daily-note' || previous?.machine !== 'local' || previous.address !== null)
+        invalid('仅支持已独立登记的本机 work 和 /daily-note')
+      const { day, checkedOn } = targetDate(input.argument, new Date(clock()))
+      const identity = workIdentity(previous.cwd)
+      const file = inspectDiary(previous.cwd, day, true)
+      if (file.state === 'unsafe') invalid('无法安全核对目标日记，不执行')
+      return { ...base, machine: 'local', cwd: previous.cwd, identity, day, checkedOn,
+        existing: file.state === 'present', command: input.command, argument: input.argument }
+    }
     const generation = plans.generation()
     if (kind === 'disableDaily') {
       const plan = plans.list().find(row => row.id === input.id)
@@ -77,17 +88,24 @@ export function planManager(db, registry, clock) {
     return { ...base, generation, machine: previous.machine, cwd: previous.cwd, identity: workIdentity(previous.cwd),
       time: input.time, command: input.command }
   }
-  function apply(snapshot) {
+  function apply(snapshot, busy = false) {
     db.exec('BEGIN IMMEDIATE')
     try {
       const { kind, project, machine, cwd, bindingVersion, identity, time, command, planId } = snapshot
-      const fields = kind === 'register' ? { machine, cwd } : kind === 'enableDaily' ? { time, command } : { id: planId }
+      const fields = kind === 'register' ? { machine, cwd } : kind === 'enableDaily' ? { time, command } :
+        kind === 'runNow' ? { command, argument: snapshot.argument } : { id: planId }
       const { confirmation, ...saved } = snapshot
       if (!isDeepStrictEqual(saved, prepare({ kind, project, ...fields }))) invalid('登记或计划已变化，请重新核对')
       let result
       if (kind === 'register') result = saved.previous ?? { ...registry.register(project, machine, cwd) }
       else if (kind === 'enableDaily') result = plans.enable({ project, machine, cwd, version: bindingVersion, identity, time, command })
-      else result = plans.disable(planId)
+      else if (kind === 'runNow') {
+        if (busy && !db.prepare('SELECT 1 FROM daily_runs WHERE day=?').get(saved.day))
+          invalid('上一轮仍在执行，请稍后核对')
+        result = plans.manual({ project, machine, cwd, version: bindingVersion, identity, time: '23:50', command },
+          saved.day, saved.argument)
+        if (result.job) result.job.existing = saved.existing
+      } else result = plans.disable(planId)
       db.exec('COMMIT')
       return result
     } catch (error) {
@@ -95,5 +113,19 @@ export function planManager(db, registry, clock) {
       throw error
     }
   }
-  return { ...plans, prepare, apply }
+  function inspectRun(runId) {
+    const run = plans.runById(runId)
+    if (!run) invalid('找不到该运行编号')
+    const { snapshot } = db.prepare('SELECT snapshot FROM daily_runs WHERE key=?').get(runId)
+    try {
+      if (!snapshot) return run
+      const saved = JSON.parse(snapshot)
+      verify(saved)
+      return { ...run, observed: inspectDiary(saved.cwd, run.day) }
+    } catch {
+      return { ...run, observed: { state: 'unavailable' } }
+    }
+  }
+  const runs = () => plans.runs().map(run => run.status === 'unknown' ? inspectRun(run.runId) : run)
+  return { ...plans, prepare, apply, inspectRun, runs }
 }

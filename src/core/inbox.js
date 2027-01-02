@@ -74,7 +74,7 @@ export function inbox(dir, runHerdr, clock) {
       db.exec('BEGIN IMMEDIATE')
       try {
         if (plans.ack(event.key)) {
-          const id = report(event.project, 'info', body, null, null, { mechanism: 'timer', event: event.key })
+          const id = report(event.project, 'info', body, null, null, { mechanism: event.source === 'manual' ? 'manual' : 'timer', event: event.key })
           db.prepare(`INSERT INTO notifications(reportId,project,taskId,status,summary,identity)
             VALUES (?,?,?,'notice',?,?)`).run(id, event.project, '/daily-note', body, 'plan/' + event.key)
         }

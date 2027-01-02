@@ -25,6 +25,8 @@ test('real Pi uses a fresh session on the same private pipe and expands the proj
   skip: !process.env.NERUKO_TEST_PI, timeout: 30000,
 }, async t => {
   const input = project(t)
+  writeFileSync(input.path, 'Synthetic [$1][$@][$ARGUMENTS][${1:-today}][${@:-all}][${ARGUMENTS:-none}]' +
+    '[${@:1:1}][${@:0}][${@:1:0}][${@:2}][$2][${2:-$1}]')
   writeFileSync(join(input.cwd, 'AGENTS.md'), 'UNTRUSTED_CHILD')
   writeFileSync(join(input.home, 'CLAUDE.md'), 'UNTRUSTED_ANCESTOR')
   writeFileSync(join(input.cwd, 'sample.txt'), 'READ_FIXTURE_OK')
@@ -72,18 +74,21 @@ test('real Pi uses a fresh session on the same private pipe and expands the proj
     return child
   } })
   t.after(() => lead.close())
-  for (const day of [input.day, '2026-04-13']) {
-    const result = await lead.run({ ...input, day })
-    assert.equal(result.status, 'completed', result.reason)
+  const tomorrow = '2026-04-13'
+  for (const [day, argument] of [[input.day, ''], [tomorrow, tomorrow]]) {
+    const result = await lead.run({ ...input, day, argument })
+    assert.deepEqual(result, { status: 'completed', reason: 'settled' })
   }
   assert.equal(identities[0].pid, identities[1].pid)
   assert.notEqual(identities[0].session, identities[1].session)
   assert.equal(requests.length, 2)
   assert.equal(reads.length, 2)
   for (const read of reads) assert.match(JSON.stringify(read), /READ_FIXTURE_OK/)
-  for (const messages of requests) {
+  const expected = ['Synthetic [][][][today][all][none][][][][][][$1]',
+    `Synthetic ${`[${tomorrow}]`.repeat(8)}[][][][$1]`]
+  for (const [index, messages] of requests.entries()) {
     assert.equal(messages.length, 1)
-    assert.match(JSON.stringify(messages), /Synthetic text\./)
+    assert.ok(JSON.stringify(messages).includes(expected[index]))
     assert.doesNotMatch(JSON.stringify(messages), /\/daily-note/)
   }
   lead.close()
@@ -124,6 +129,52 @@ function fixture(t, options = {}) {
   }
   return { input, lead, child, commands, state, starts, records, emit, finish, accepted: accepted.promise }
 }
+
+test('a dated run cannot use a template which ignores the requested date', async t => {
+  const input = project(t)
+  writeFileSync(input.path, 'Use today instead.')
+  const lead = dailyLead({ spawnPi: () => assert.fail('must reject before launch') })
+  assert.equal((await lead.run({ ...input, argument: input.day })).reason, 'template')
+})
+
+test('rejects any argument except the exact canonical day before launch', async t => {
+  const { input, lead, starts } = fixture(t)
+  for (const argument of [null, false, 0, [input.day], '2026-04-13', ' 2026-04-12', '2026-04-12\n', '2026-04-12 extra']) {
+    assert.equal((await lead.run({ ...input, argument, beforeSend: () => false })).reason, 'unavailable')
+  }
+  for (const day of ['2026-4-12', '2026-02-29', '2026-13-01', '2026-04-12\n/other']) {
+    assert.equal((await lead.run({ ...input, day, argument: day, beforeSend: () => false })).reason, 'unavailable')
+  }
+  assert.equal(starts.length, 0)
+})
+
+for (const argument of ['', '2026-04-12']) test(`checks exact command and expansion with argument '${argument}'`, async t => {
+  const { input, lead, records, accepted, finish } = fixture(t)
+  const result = lead.run({ ...input, argument })
+  await accepted
+  const message = records.at(-1).message
+  assert.equal((await lead.run(input)).status, 'blocked')
+  finish({ text: `Synthetic ${argument}text.${argument}` })
+  assert.equal(message, argument ? '/daily-note 2026-04-12' : '/daily-note')
+  assert.deepEqual(await result, { status: 'completed', reason: 'settled' })
+  assert.equal((await lead.run(input)).status, 'blocked')
+})
+
+test('rejects a template whose expansion is indistinguishable from the dated command', async t => {
+  const { input, lead, starts } = fixture(t)
+  writeFileSync(input.path, '/daily-note $1')
+  assert.equal((await lead.run({ ...input, argument: input.day, beforeSend: () => false })).reason, 'template')
+  assert.equal(starts.length, 0)
+})
+
+test('a dated request cannot settle on the undated expansion or replay', async t => {
+  const { input, lead, accepted, finish } = fixture(t)
+  const result = lead.run({ ...input, argument: input.day })
+  await accepted
+  finish()
+  assert.equal((await result).status, 'unknown')
+  assert.equal((await lead.run(input)).status, 'blocked')
+})
 
 test('rejects chat, busy state, wrong identity, shadowing, changed template and missing authorization', async t => {
   const { input, lead, commands, starts, state, records } = fixture(t)

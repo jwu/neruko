@@ -28,16 +28,17 @@ async function fixture(t) {
   return { session, conversation, requests, tick, update, snapshot, client, disconnect: () => publish({ status: 'disconnected' }) }
 }
 
-test('新版终端只用专门的接口提交登记和计划决定', async t => {
+test('新版终端只用专门的接口提交登记、计划和立即运行决定', async t => {
   const { session, update, snapshot } = await fixture(t)
   const calls = []
   update(snapshot, {
-    watchActions: async () => ({ value: [{ id: 'plan', kind: 'enableDaily' }], start() {} }),
+    watchActions: async () => ({ value: [{ id: 'plan', kind: 'enableDaily' }, { id: 'now', kind: 'runNow' }], start() {} }),
     call: (...args) => calls.push(args),
   })
   await flush()
   await session.decideAction('plan', true)
-  assert.deepEqual(calls, [['decideManagement', { id: 'plan', approve: true }]])
+  await session.decideAction('now', true)
+  assert.deepEqual(calls, ['plan', 'now'].map(id => ['decideManagement', { id, approve: true }]))
 })
 
 for (const [mode, rows, preview, expected] of [

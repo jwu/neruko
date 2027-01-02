@@ -9,6 +9,7 @@ import { terminalDecision } from '../src/terminal-decision.js'
 
 const register = { kind: 'register', project: 'work', machine: 'local', cwd: '/fixture' }
 const enable = { kind: 'enableDaily', project: 'work', time: '23:50', command: '/daily-note' }
+const run = { kind: 'runNow', project: 'work', command: '/daily-note', argument: '01-02' }
 const disable = { kind: 'disableDaily', project: 'work', id: 7 }
 
 function fixture(t) {
@@ -19,6 +20,7 @@ function fixture(t) {
   const execute = {
     prepare(input) {
       const base = { ...register, kind: input.kind, address: '', bindingVersion: 1, identity: 'private', previous: null }
+      if (input.kind === 'runNow') return { ...base, ...input, day: '2026-01-02', checkedOn: '2026-01-03', existing: false }
       if (input.kind === 'register') return { ...base, ...input }
       return { ...base, time: enable.time, command: enable.command, generation,
         ...(input.id && { planId: input.id }), previous: { name: 'work', machine: 'local', cwd: '/fixture', address: null } }
@@ -71,6 +73,60 @@ test('登记和每日计划只凭待确认快照执行，重开、重放和并�
     assert.deepEqual(f.queue.model.list(row.id), [])
     await assert.rejects(f.propose({ kind: 'send', project: 'work', taskId: row.id, followUp: 'progress' }, 20 + i), /任务未发送/)
   }
+})
+
+test('短屏未展示完整日期和命令前，Enter 只能翻页', async t => {
+  const f = fixture(t)
+  const row = await f.propose(run, 1)
+  const decide = t.mock.fn(async () => ({ ...row, status: 'done' }))
+  const ui = terminalDecision({ value: [row], start() {}, decide }, () => {}, text => [text], text => text, (_, text) => text)
+  ui.key('\x07')
+  const render = () => {
+    const lines = []
+    ui.overlay(lines, 90, 6)
+    return lines.join('\n')
+  }
+  assert.match(render(), /翻页 Enter/)
+  ui.key('\r')
+  assert.equal(decide.mock.callCount(), 0)
+  assert.match(render(), /2026-01-02/)
+  ui.key('\x1b[6~')
+  assert.match(render(), /daily-note 2026-01-02[\s\S]*确认 Enter/)
+  ui.key('\r')
+  assert.equal(decide.mock.callCount(), 1)
+})
+
+test('立即运行只授权快照中的日期，旧接口和重放不能执行', async t => {
+  const f = fixture(t)
+  const row = await f.propose(run, 1)
+  assert.equal(row.status, 'pending')
+  assert.equal(row.day, '2026-01-02')
+  assert.equal(row.argument, '01-02')
+  assert.equal(row.command, run.command)
+  assert.equal(row.time, undefined)
+  assert.equal(row.confirmation.level, 'popup')
+  f.reopen()
+  assert.deepEqual(await f.propose(run, 1), row)
+  const decision = { id: row.id, approve: true }
+  await assert.rejects(f.queue.decide(decision, false), { code: 'invalid_input' })
+  await assert.rejects(f.queue.decide({ ...decision, day: '2026-01-03' }, true), { code: 'invalid_input' })
+  assert.deepEqual(f.calls, [])
+  const ui = terminalDecision({ value: [row], start() {}, decide: (id, approve) => f.queue.decide({ id, approve }, true) },
+    () => {}, text => [text], text => text, (_, text) => text)
+  ui.key('\x07')
+  const lines = []
+  ui.overlay(lines, 90, 24)
+  const frame = lines.join('\n')
+  for (const field of ['work', '/fixture', '立即运行', '2026-01-02', '/daily-note 2026-01-02', '（01-02）', '一次', '模型和工具', '不覆盖'])
+    assert.ok(frame.includes(field), frame)
+  assert.doesNotMatch(frame, /23:50/)
+  ui.key('\r')
+  await t.waitFor(() => assert.match(ui.receipt, /变更已保存/))
+  await assert.rejects(f.queue.decide(decision, true), { code: 'not_pending' })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].day, row.day)
+  assert.equal(f.calls[0].checkedOn, '2026-01-03')
+  assert.equal(f.calls[0].existing, false)
 })
 
 test('同轮调查互斥，跨轮只合并同一目录、计划编号和代次', async t => {

@@ -13,16 +13,33 @@ function environment() {
   return env
 }
 
+function validArgument(argument, day) {
+  if (argument === '') return true
+  if (typeof argument !== 'string' || argument !== day || !/^\d{4}-\d{2}-\d{2}$/.test(argument)) return false
+  const date = new Date(argument)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === argument
+}
+
+// Pi 1.12 substitutes once. With at most one argument, only slices including $1 have a value.
+function expand(body, argument) {
+  return body.replace(/\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/g,
+    (_, target, fallback, start, length, simple) => {
+      if (start) return Number(start) <= 1 && (length === undefined || Number(length) > 0) ? argument : ''
+      const key = target ?? simple
+      const value = key === '@' || key === 'ARGUMENTS' || Number(key) === 1 ? argument : ''
+      return value || fallback || ''
+    })
+}
+
 // Pi caches templates at startup. Never send to a process with an outdated copy.
-function template(path) {
+function template(path, argument) {
   if (realpathSync(path) !== path) return
   const raw = readFileSync(path, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   const end = raw.startsWith('---') ? raw.indexOf('\n---', 3) : -1
-  // No arguments are supplied. Pi removes positional references and uses defaults.
-  const body = (end < 0 ? raw : raw.slice(end + 4))
-    .replace(/\$\{(?:\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:\d+(?::\d+)?\}|\$(?:ARGUMENTS|@|\d+)/g, (_, value) => value ?? '')
-    .trim()
-  if (!body || body === '/daily-note') return
+  const source = end < 0 ? raw : raw.slice(end + 4)
+  const body = expand(source, argument).trim()
+  if (argument && (!body.includes(argument) || body === expand(source, '').trim())) return
+  if (!body || body === '/daily-note' || body === `/daily-note ${argument}`) return
   return { hash: createHash('sha256').update(raw).digest('hex'), body }
 }
 
@@ -175,8 +192,9 @@ export function dailyLead({ spawnPi = spawn, timeout = 30 * 60_000 } = {}) {
     closed = true
     if (!busy) rpc?.close()
   }
-  async function run({ cwd, day, command, signal, beforeSend }) {
+  async function run({ cwd, day, command, argument = '', signal, beforeSend }) {
     if (closed || busy || signal?.aborted || sentDay === day || !day || command !== '/daily-note' ||
+        !validArgument(argument, day) ||
         typeof cwd !== 'string' || !isAbsolute(cwd) || typeof beforeSend !== 'function') return blocked('unavailable')
     busy = true
     let sent = false
@@ -189,7 +207,7 @@ export function dailyLead({ spawnPi = spawn, timeout = 30 * 60_000 } = {}) {
       }
       const root = realpathSync(cwd)
       const path = join(root, '.pi/prompts/daily-note.md')
-      const prompt = template(path)
+      const prompt = template(path, argument)
       if (!prompt || (rpc && (directory !== root || hash !== prompt.hash))) return blocked('template')
       if (!rpc) {
         directory = root
@@ -214,11 +232,12 @@ export function dailyLead({ spawnPi = spawn, timeout = 30 * 60_000 } = {}) {
           info.path !== path || info.source !== 'local' || info.origin !== 'top-level') return blocked('template')
       state = await rpc.request('get_state')
       if (!idle(state, session) || state.messageCount !== 0 || !rpc.alive() || closed || signal?.aborted ||
-          template(path)?.hash !== hash) return blocked('identity')
+          template(path, argument)?.hash !== hash) return blocked('identity')
       if (beforeSend({ pid: rpc.pid, session }) !== true || closed || signal?.aborted || !rpc.alive()) return blocked('cancelled')
       sent = true
       sentDay = day
-      const ok = await rpc.request('prompt', { message: command }, observe(prompt.body))
+      const message = argument ? `${command} ${argument}` : command
+      const ok = await rpc.request('prompt', { message }, observe(prompt.body))
       const final = await rpc.request('get_state')
       if (!idle(final, session) || !rpc.alive() || final.messageCount < 2) throw Error()
       return ok ? { status: 'completed', reason: 'settled' } : { status: 'failed', reason: 'run_error' }

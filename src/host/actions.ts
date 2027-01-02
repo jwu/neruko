@@ -30,6 +30,8 @@ type ActionRow = {
 function confirmationFor(snapshot: Snapshot): ReturnType<typeof actionRisk> {
   switch (snapshot.kind) {
     case 'register': return { level: 'popup', reason: '将核对并登记项目位置。', impact: '保留已有登记，不绑定会话，也不启用计划。' }
+    case 'runNow': return { level: 'popup', reason: '仅授权一次，不改变每日计划。',
+      impact: snapshot.existing ? '已有日记，只核实文件，不覆盖，不启动 Pi。' : '允许本机 Pi 调用模型和工具。已有日记只核实，不覆盖。' }
     case 'enableDaily': return { level: 'popup', reason: '将启用每日计划。', impact: '此后每天按所示时间自动执行命令，无需逐次确认。' }
     case 'disableDaily': return { level: 'popup', reason: '将停用每日计划。', impact: '停止后续调度，已执行的操作不会撤回。' }
     default: return actionRisk(snapshot.kind, snapshot.text)
@@ -68,6 +70,7 @@ export function openActions(dir: string, execute: Executor) {
     const { kind, project, address, machine, cwd, previous, text } = saved
     const confirmation = saved.confirmation ?? (status === 'pending' && confirmationFor(saved))
     const details = kind === 'send' ? { kind, text }
+      : kind === 'runNow' ? { kind, command: saved.command, argument: saved.argument, day: saved.day }
       : kind === 'enableDaily' ? { kind, time: saved.time, command: saved.command }
       : kind === 'disableDaily' ? { kind, time: saved.time, command: saved.command, planId: saved.planId } : { kind }
     return { id, project, address, machine, cwd, previous, status, ...details,
@@ -198,7 +201,7 @@ export function openActions(dir: string, execute: Executor) {
       throw error('invalid_input', '确认时只接受操作编号和本次决定')
     if (management !== undefined) {
       const saved = db.prepare("SELECT json_extract(snapshot,'$.kind') AS kind FROM action_requests WHERE id=?").get(id)
-      if (saved && management !== ['register', 'enableDaily', 'disableDaily'].includes(String(saved.kind)))
+      if (saved && management !== ['register', 'enableDaily', 'disableDaily', 'runNow'].includes(String(saved.kind)))
         throw error('invalid_input', '请在支持该操作的新版终端核对后决定')
     }
     // Claim before awaiting any external work. Competing clients can only lose.

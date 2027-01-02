@@ -52,6 +52,60 @@ function sample(t) {
     } }
 }
 
+test('停用计划后启动仍未返回，同日复用原号，异日未占用', async t => {
+  const f = sample(t)
+  await f.setup()
+  const wait = Promise.withResolvers()
+  const daily = dailyScheduler(f.box, () => ({ close() {}, async run() {
+    await wait.promise
+    return { status: 'blocked' }
+  } }))
+  const execute = operations(f.home, f.box, { daily })
+  const run = day => execute('runNow', { project: 'work', command: '/daily-note', argument: day,
+    confirmDate: day, confirmPath: f.cwd, existingOnly: false })
+  f.at('2026-04-12T23:50:00')
+  const pending = daily.tick()
+  await execute('disableDaily', { id: 1 })
+  const [first] = f.box.plans.runs()
+  assert.equal((await run(first.day)).runId, first.runId)
+  await assert.rejects(run('2026-04-11'), { code: 'invalid_input' })
+  assert.equal(f.box.plans.runs().length, 1)
+  wait.resolve()
+  await pending
+  assert.equal((await run('2026-04-11')).day, '2026-04-11')
+  await daily.close()
+})
+
+test('保存终态失败时保留证据并暂缓退出，下次检查只保存结果', async t => {
+  const f = sample(t)
+  await f.setup()
+  f.db.exec("CREATE TRIGGER deny_finish BEFORE UPDATE OF status ON daily_runs WHEN NEW.status='unverified' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+  f.at('2026-04-12T23:50:00')
+  const daily = dailyScheduler(f.box, f.createLead)
+  await daily.tick()
+  assert.equal(daily.busy(), true)
+  f.db.exec('DROP TRIGGER deny_finish')
+  await daily.tick()
+  assert.equal(daily.busy(), false)
+  assert.equal(f.box.plans.runs()[0].status, 'unverified')
+  assert.deepEqual(f.commands, ['/daily-note'])
+  await daily.close()
+})
+
+test('旧版待投 completed 只证明回合结束，升级后保留原号和未核实说明', async t => {
+  const f = sample(t)
+  f.db.exec(`INSERT INTO daily_runs(day,key,status,reason) VALUES
+    ('2026-04-10','old','completed','未核实日记文件有变化，请核对。')`)
+  const daily = dailyScheduler(f.box, f.createLead)
+  await daily.tick()
+  await daily.tick()
+  const rows = f.box.recent()
+  assert.equal(rows.length, 1)
+  assert.match(rows[0].body, /命令回合已结束.*未核实.*old/)
+  assert.doesNotMatch(rows[0].body, /已核实/)
+  await daily.close()
+})
+
 test('PROJ-01 只登记，不接管会话或覆盖原绑定，路径、模板及计划代次均须匹配', async t => {
   const f = sample(t)
   const { box, register, enable, execute, cwd } = f
@@ -248,7 +302,7 @@ test('TIMER-03 Host 正式管理接口可查已加载计划，预览不触发，
     await host.close()
     host = runtime(f.home, f)
     const { plans } = await host.call('plans')
-    assert.equal(plans[0].last.status, 'completed')
+    assert.equal(plans[0].last.status, 'unverified')
     assert.equal(f.commands.length, 1)
   } finally { await host.close() }
 })

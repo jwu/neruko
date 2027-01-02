@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { connect } from '../src/local.js'
 import { openAgent } from '../src/agent.js'
 import { openActions } from '../src/host/actions.ts'
+import { dailyScheduler } from '../src/host/daily-scheduler.js'
 import { operations } from '../src/host/operations.js'
 import { inbox } from '../src/core/inbox.js'
 import { defaultHome, persona, root } from '../src/paths.js'
@@ -187,12 +188,19 @@ test('正式对话可发信、提议绑定和停止跟进，重开预览只保�
     assert.deepEqual(requests[0].tools.map(tool => tool.function.name), ['lookup', 'propose', 'stopTask'])
     assert.deepEqual(JSON.parse(await call('propose', adopt)), { id: '1', status: 'pending', ...adopt })
     assert.deepEqual(JSON.parse(await call('propose', send)), { id: '2', status: 'pending', ...send })
-    for (const invalid of [{ ...send, kind: 'approve' }, { ...send, text: ' ' }, { ...adopt, address: undefined },
+    const run = { kind: 'runNow', project: 'work', command: '/daily-note', argument: '' }
+    for (const invalid of [{ ...run, argument: undefined }, { ...run, argument: '1-2' }, { ...run, argument: '01-02 --force' },
+      { ...run, project: 'other' }, { ...run, command: '/other' }, { ...run, time: '23:50' }, { ...send, argument: '' },
+      { ...send, kind: 'approve' }, { ...send, text: ' ' }, { ...adopt, address: undefined },
       { ...send, address: 'other' }, { ...adopt, text: 'send' }, { ...send, status: 'done' }]) {
       await call('propose', invalid)
     }
     assert.deepEqual(JSON.parse(await call('lookup', { view: 'actions' })), rows)
     assert.equal(rows.length, 2)
+    for (const argument of ['', '01-02', '2026-01-02']) {
+      const row = JSON.parse(await call('propose', { ...run, argument }))
+      assert.equal(row.argument, argument)
+    }
     const propose = actions.propose
     for (const code of ['invalid_input', 'operation_failed', 'internal']) {
       actions.propose = async () => { throw Object.assign(Error('模拟错误详情'), { code }) }
@@ -203,18 +211,22 @@ test('正式对话可发信、提议绑定和停止跟进，重开预览只保�
     actions.list = () => { throw Error('隐藏数据库错误') }
     assert.doesNotMatch(await call('lookup', { view: 'actions' }), /隐藏数据库错误/)
     await agent.close()
-    agent = await openAgent(dir, box)
+    const runs = t.mock.fn(() => [])
+    agent = await openAgent(dir, { ...box, plans: { runs, list: () => [] } })
+    await call('lookup', { view: 'runs' })
+    assert.equal(runs.mock.callCount(), 0)
     await call('propose', send)
     const tools = requests.at(-1).tools.map(tool => tool.function)
     assert.deepEqual(tools.map(tool => tool.name), ['lookup'])
     assert.ok(!tools[0].parameters.properties.view.enum.includes('actions'))
-    assert.equal(rows.length, 2)
+    assert.ok(!tools[0].parameters.properties.view.enum.includes('runs'))
+    assert.equal(rows.length, 5)
   } finally {
     await agent.close()
   }
 })
 
-test('前台聊天登记和启停每日计划只生成提议，plans 查询只读已确认状态', async t => {
+test('前台聊天登记、启停计划和立即运行均需确认，按 runs 核对实际结果', async t => {
   const dir = realpathSync(temp(t))
   const cwd = join(dir, 'dev/jwu/work')
   mkdirSync(join(cwd, '.pi/prompts'), { recursive: true })
@@ -222,11 +234,12 @@ test('前台聊天登记和启停每日计划只生成提议，plans 查询只�
   const register = { kind: 'register', project: 'work', machine: 'local', cwd }
   const enable = { kind: 'enableDaily', project: 'work', time: '23:50', command: '/daily-note' }
   const disable = { kind: 'disableDaily', project: 'work', id: 1 }
-  const proposals = new Map([['登记本机项目', register], ['每天晚上写日记', enable], ['停用每日计划', disable],
+  const run = { kind: 'runNow', project: 'work', command: '/daily-note', argument: '01-01' }
+  const proposals = new Map([['现在补写 01-01 的日记', run], ['登记本机项目', register], ['每天晚上写日记', enable], ['停用每日计划', disable],
     ['混入消息', { ...enable, text: '正文' }], ['换项目', { ...disable, project: 'other' }],
     ['混入计划', { ...register, id: 3 }], ['无效编号', { ...disable, id: 0 }], ['混入跟进', { ...disable, taskId: 'a', followUp: 'progress' }]])
   const { env, requests } = await mockModel(t, dir, text => proposals.has(text)
-    ? { name: 'propose', args: proposals.get(text) } : { name: 'lookup', args: { view: 'plans' } })
+    ? { name: 'propose', args: proposals.get(text) } : { name: 'lookup', args: { view: text === '运行结果如何' ? 'runs' : 'plans' } })
   const original = process.env
   const home = original.HOME
   original.HOME = dir
@@ -237,8 +250,10 @@ test('前台聊天登记和启停每日计划只生成提议，plans 查询只�
     else process.env.HOME = home
   })
   assert.equal(homedir(), dir)
-  const box = inbox(dir, () => assert.fail('不应调用外部命令'), () => Date.UTC(2026, 0, 1))
-  const queue = openActions(dir, operations(dir, box))
+  const box = inbox(dir, () => assert.fail('不应调用外部命令'), () => new Date(2026, 0, 2, 12).getTime())
+  const createLead = t.mock.fn(() => assert.fail('已有文件不得启动 Lead'))
+  const daily = dailyScheduler(box, createLead)
+  const queue = openActions(dir, operations(dir, box, { daily }))
   t.after(() => { queue.close(); box.close() })
   const agent = await openAgent(dir, box, undefined, queue.model)
   t.after(() => agent.close())
@@ -262,7 +277,28 @@ test('前台聊天登记和启停每日计划只生成提议，plans 查询只�
     if (row.kind === 'register') assert.equal(box.registry.get('work').address, null)
     else assert.equal(box.plans.list()[0].enabled, row.kind === 'enableDaily')
   }
-  assert.deepEqual(JSON.parse(await ask('查看每日计划')), box.plans.list())
+  const plans = box.plans.list()
+  assert.deepEqual(JSON.parse(await ask('查看每日计划')), plans)
+  mkdirSync(join(cwd, '01-daily-日记'))
+  writeFileSync(join(cwd, '01-daily-日记/2026-01-01.md'), 'fixture')
+  const row = JSON.parse(await ask('现在补写 01-01 的日记'))
+  assert.equal(row.status, 'pending')
+  assert.equal(row.day, '2026-01-01')
+  assert.match(row.confirmation.impact, /只核实.*不覆盖.*不启动 Pi/)
+  assert.deepEqual(JSON.parse(await ask('运行结果如何')), [])
+  const receipt = await queue.decide({ id: row.id, approve: true }, true)
+  assert.equal(receipt.status, 'done', receipt.result)
+  const runs = JSON.parse(await ask('运行结果如何'))
+  assert.deepEqual(runs, box.plans.runs())
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].day, row.day)
+  assert.equal(runs[0].status, 'existing')
+  assert.ok(receipt.result.includes(runs[0].runId))
+  assert.match(receipt.result, /starting|existing/)
+  assert.equal(runs[0].artifact.state, 'present')
+  assert.equal(runs[0].artifact.path, join(cwd, '01-daily-日记/2026-01-01.md'))
+  assert.equal(createLead.mock.callCount(), 0)
+  assert.deepEqual(box.plans.list(), plans)
 })
 
 test('提议过程中退出，恢复同一提交不重复提议', async t => {

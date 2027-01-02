@@ -13,6 +13,10 @@ const fields = {
   project: validProjectName, machine: validProjectName, address: agentAddress,
   cwd: value => text(value) && isAbsolute(value),
   time: value => value === '23:50', command: value => value === '/daily-note',
+  argument: value => typeof value === 'string',
+  runId: value => text(value) && value.length <= 64,
+  confirmDate: value => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value),
+  existingOnly: value => typeof value === 'boolean',
   confirmPath: value => text(value) && isAbsolute(value),
   event: value => text(value) && value.length <= 256,
   lead: text, body: text, terminal: validAddress, text,
@@ -63,7 +67,7 @@ function external(dir, method, params) {
 }
 
 // The socket layer authenticates the local user. No caller-supplied permissions.
-export function operations(dir, box, { preview = false, link } = {}) {
+export function operations(dir, box, { preview = false, link, daily } = {}) {
   const routes = agentRoutes(box.registry, link, (method, params) => external(dir, method, params))
   const starts = new Map()
   async function start(params) {
@@ -98,6 +102,16 @@ export function operations(dir, box, { preview = false, link } = {}) {
     start: [['project'], start],
     send: [['project', 'text'], p => send(p, () => routes.contact('send', p))],
     recordProject: [['project', 'machine', 'cwd'], p => box.plans.apply(box.plans.prepare({ kind: 'register', ...p }))],
+    runs: [[], () => box.plans.runs()],
+    runResult: [['runId'], ({ runId }) => box.plans.inspectRun(runId)],
+    runNow: [['project', 'command', 'argument', 'confirmPath', 'confirmDate', 'existingOnly'],
+      ({ confirmPath, confirmDate, existingOnly, ...params }) => {
+        const saved = box.plans.prepare({ kind: 'runNow', ...params })
+        if (saved.cwd !== confirmPath || saved.day !== confirmDate) throw invalid('请核对真实路径和完整目标日期')
+        if (existingOnly && !saved.existing) throw invalid('未找到指定日期的日记，未执行')
+        if (!daily) throw invalid('调度器未加载')
+        return daily.submit(saved)
+      }],
     enableDaily: [['project', 'time', 'command', 'confirmPath'], ({ confirmPath, ...params }) => {
       const saved = box.plans.prepare({ kind: 'enableDaily', ...params })
       if (saved.cwd !== confirmPath) throw invalid('请明确确认登记的本机绝对路径')
@@ -131,7 +145,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   function checkPreview(method) {
-    if (preview && ['enableDaily', 'disableDaily', 'recordProject', 'retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
+    if (preview && ['runNow', 'runResult', 'runs', 'enableDaily', 'disableDaily', 'recordProject', 'retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
       throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
   }
   function validate(method, params, keys) {
@@ -156,7 +170,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
       if (error.code === 'inbox_busy' || [5, 13].includes(error.errcode))
         throw new OperationError('inbox_busy', '收件箱繁忙或容量不足，未确认接收，请稍后按原事件号重试')
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
-      if (error instanceof OperationError || (['report', 'recordProject', 'enableDaily', 'disableDaily'].includes(method) && error.code === 'invalid_input')) throw error
+      if (error instanceof OperationError || (['report', 'runNow', 'runResult', 'recordProject', 'enableDaily', 'disableDaily'].includes(method) && error.code === 'invalid_input')) throw error
       if (error instanceof ProjectError && error.code === 'outcome_unknown')
         throw new OperationError(error.code, `${error.message}（${error.id}）`)
       if (error instanceof ProjectError) throw invalid(error.message)
@@ -178,7 +192,7 @@ export function operations(dir, box, { preview = false, link } = {}) {
   execute.destination = project => invoke('adopt', routes.destination, { project })
   execute.prepare = async request => {
     checkPreview('prepare')
-    if (['register', 'enableDaily', 'disableDaily'].includes(request?.kind)) return box.plans.prepare(request)
+    if (['register', 'runNow', 'enableDaily', 'disableDaily'].includes(request?.kind)) return box.plans.prepare(request)
     if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalid('操作参数无效')
     const { kind, ...params } = request
     if (!['adopt', 'send'].includes(kind) || (kind === 'adopt' && !agentAddress(params.address)))
@@ -189,6 +203,11 @@ export function operations(dir, box, { preview = false, link } = {}) {
   }
   execute.confirm = async (snapshot, actionId) => {
     checkPreview('confirm')
+    if (snapshot?.kind === 'runNow') {
+      if (!daily) throw invalid('调度器未加载')
+      const run = daily.submit(snapshot)
+      return { message: `运行 ${run.runId} · ${run.day} · ${run.status}。${run.reason || '请用 /runs 查看结果。'}` }
+    }
     if (['register', 'enableDaily', 'disableDaily'].includes(snapshot?.kind)) {
       const saved = box.plans.apply(snapshot)
       return { message: snapshot.kind === 'register' ? '项目已登记，未启动或更换 Lead。' :

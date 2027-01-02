@@ -28,7 +28,7 @@ test('丢失回执标记结果未知，保留各自编号，明确拒绝和断�
   await assert.rejects(rejected, { code: 'invalid_input' })
   const sent = [client.submit({ text: '问题' }), client.submit({ text: '二', requestId: 'custom' }),
     client.call('start', { project: 'a' }), client.call('send', { project: 'a', text: '您好' }),
-    client.call('recordProject'), client.call('enableDaily'), client.call('disableDaily'),
+    client.call('runNow'), client.call('recordProject'), client.call('enableDaily'), client.call('disableDaily'),
     client.call('decideManagement'), client.decideAction('one', true)]
   drop()
   await Promise.all(sent.map((result, index) => {
@@ -38,7 +38,7 @@ test('丢失回执标记结果未知，保留各自编号，明确拒绝和断�
     return assert.rejects(result, expected)
   }))
   await assert.rejects(client.submit({ text: '离线' }), /断线/)
-  assert.equal(frames.length, 10)
+  assert.equal(frames.length, 11)
   assert.deepEqual(frames.at(-1).params, { id: 'one', approve: true })
 })
 

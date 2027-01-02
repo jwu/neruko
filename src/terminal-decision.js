@@ -5,7 +5,7 @@ const status = {
   pending: '待确认', running: '执行中', done: '已完成', cancelled: '已取消', failed: '失败', unknown: '结果未知',
 }
 const pending = row => row.status === 'pending'
-const titles = { send: '发送消息', adopt: '绑定项目', register: '登记项目', enableDaily: '启用每日计划', disableDaily: '停用每日计划' }
+const titles = { send: '发送消息', adopt: '绑定项目', register: '登记项目', enableDaily: '启用每日计划', disableDaily: '停用每日计划', runNow: '立即运行' }
 const title = row => titles[row.kind]
 // Make terminal controls and directional overrides visible, including in paths.
 const safe = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
@@ -24,6 +24,10 @@ function details(row, columns, wrap) {
   }
   lines.push(question, `机器  ${safe(row.machine)}`, `目录  ${safe(row.cwd)}`)
   if (row.kind === 'enableDaily' || row.kind === 'disableDaily') lines.push(`每天  ${safe(row.time)}`, `命令  ${safe(row.command)}`)
+  if (row.kind === 'runNow') {
+    const argument = row.argument === row.day ? '' : `（${safe(row.argument || '提议当天')}）`
+    lines.push(`日期  ${safe(row.day)}${argument}`, `命令  ${safe(row.command)} ${safe(row.day)}`)
+  }
   if (send) lines.push('确认后立即发送，无法撤回。')
   else if (row.kind === 'adopt' && old) lines.push(`原绑定  ${safe(old.name)} · ${safe(old.address ?? '未绑定')}`,
     `原位置  ${safe(old.machine)} · ${safe(old.cwd)}`, '替换原绑定后，消息将发往新目标。')
@@ -126,9 +130,11 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     }
   }
 
+  const needsMore = () => current?.kind === 'runNow' && page + 1 < pages
+
   function turn(direction) {
     if (shown === undefined || pages < 2) return
-    page = Math.max(0, Math.min(shown + direction, pages - 1))
+    page = Math.max(0, Math.min(shown + (current.kind === 'runNow' ? Math.sign(direction) : direction), pages - 1))
     if (page !== shown) {
       shown = undefined
       refresh()
@@ -158,7 +164,10 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
       turn(sequence === '\x1b[5~' ? -1 : 1)
     } else if (enter || escape) {
       if (!enter && (offline || submitting.has(current.id))) select(undefined)
-      else if (shown === page && !offline && !submitting.has(current.id)) decide(current, enter)
+      else if (shown === page && !offline && !submitting.has(current.id)) {
+        if (enter && needsMore()) turn(1)
+        else decide(current, enter)
+      }
     } else if (!['\x1b[D', '\x1b[C', '\x1b[A', '\x1b[B', '\t'].includes(sequence)) {
       // Ignore newlines from pasted text until the next actual frame.
       shown = undefined
@@ -173,13 +182,12 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     const frame = Math.min(66, columns >= 36 ? columns - 4 : columns)
     const inset = frame >= 18 ? 1 : 0
     const inner = frame - 2 - 2 * inset
-    const buttons = [paint('added', confirmLabel), paint('removed', cancelLabel)]
     const stack = inner < width(confirmLabel + '   ' + cancelLabel)
-    const footer = stack ? buttons : [buttons.join('   ')]
+    const footerHeight = stack ? 2 : 1
     // On short screens borrow the divider and idle rows, keeping the draft below.
     if (room < 6) room = Math.max(room, lines.length - 1)
     const maximum = Math.min(18, room >= 10 ? room - 2 : room)
-    const size = maximum - footer.length - 2
+    const size = maximum - footerHeight - 2
     if (inner < width(confirmLabel) || size < 1) {
       lines[0] = fit('请放大窗口', columns)
       content[0] = [{ left: 0, text: lines[0] }]
@@ -212,7 +220,10 @@ export function terminalDecision(actions, refresh, wrap, fit, paint) {
     for (const { text, parts } of visible) line(text, parts)
     const height = Math.min(size, body.length + 1)
     for (let i = visible.length; i < height; i++) line('')
-    const controls = [confirmLabel, cancelLabel].map(text => ({ left: 2, text: text.slice(2, -2) }))
+    const primary = needsMore() ? '[ 翻页 Enter ]' : confirmLabel
+    const buttons = [paint('added', primary), paint('removed', cancelLabel)]
+    const footer = stack ? buttons : [buttons.join('   ')]
+    const controls = [primary, cancelLabel].map(text => ({ left: 2, text: text.slice(2, -2) }))
     if (!stack) controls[1].left += width(confirmLabel) + 3
     footer.forEach((text, i) => line(text, stack ? [controls[i]] : controls, true))
     popup.push(border('╰' + '─'.repeat(frame - 2) + '╯'))

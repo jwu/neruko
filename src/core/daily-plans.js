@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
+import { targetDate } from './diary.js'
 
 const pad = n => String(n).padStart(2, '0')
 const dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -19,14 +20,14 @@ function nextDay(plan) {
   return plan.through >= first ? shift(plan.through, 1) : first
 }
 
-function nextAt(plan, now) {
+function nextAt(plan, now, occupied) {
   let day = nextDay(plan)
   const earliest = shift(dayOf(now), minute(now) > due ? 1 : 0)
   if (day < earliest) day = earliest
   // A timezone transition can skip a whole date, or the target minute.
   while (true) {
     const date = new Date(`${day}T23:50:00`)
-    if (dayOf(date) === day && minute(date) === due) {
+    if (dayOf(date) === day && minute(date) === due && !occupied(day)) {
       const offset = -date.getTimezoneOffset(), n = Math.abs(offset)
       return `${day}T23:50:00${offset < 0 ? '-' : '+'}${pad(Math.floor(n / 60))}:${pad(n % 60)}`
     }
@@ -67,7 +68,28 @@ export function dailyPlans(db, verify, clock = Date.now) {
     }
   }
 
+  // Old rows were all scheduled. Keep their original key, state and delivery flag.
+  atomic(() => {
+    const columns = db.prepare('PRAGMA table_info(daily_runs)').all()
+    if (!columns.some(column => column.name === 'source')) db.exec(`
+      ALTER TABLE daily_runs ADD COLUMN source TEXT NOT NULL DEFAULT 'scheduled';
+      ALTER TABLE daily_runs ADD COLUMN argument TEXT NOT NULL DEFAULT '';
+      ALTER TABLE daily_runs ADD COLUMN snapshot TEXT;
+      ALTER TABLE daily_runs ADD COLUMN artifact TEXT`)
+  }, true)
+
   const load = () => db.prepare('SELECT * FROM daily_plan').get()
+  const occupied = day => db.prepare('SELECT key FROM daily_runs WHERE day=?').get(day)
+  const fields = `key AS runId,day,'work' AS project,'/daily-note' AS command,argument,source,status,reason,artifact`
+  function view({ artifact, ...row }) {
+    if (artifact) row.artifact = JSON.parse(artifact)
+    return row
+  }
+  const runs = () => db.prepare(`SELECT ${fields} FROM daily_runs ORDER BY rowid DESC LIMIT 20`).all().map(view)
+  function runById(runId) {
+    const row = db.prepare(`SELECT ${fields} FROM daily_runs WHERE key=?`).get(runId)
+    return row && view(row)
+  }
   const generation = () => String(load()?.generation ?? 0)
   const active = () => db.prepare("SELECT * FROM daily_runs WHERE status IN ('starting','sending')").get()
 
@@ -79,7 +101,7 @@ export function dailyPlans(db, verify, clock = Date.now) {
     const run = active(), enabled = plan.enabled_at !== null
     return [{ id: plan.id, project, machine, cwd, time, command, enabled,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      nextAt: enabled ? nextAt(plan, new Date(clock())) : null,
+      nextAt: enabled ? nextAt(plan, new Date(clock()), occupied) : null,
       last: last ? { ...last } : null, current: run ? { day: run.day, status: run.status } : null }]
   }
 
@@ -110,7 +132,7 @@ export function dailyPlans(db, verify, clock = Date.now) {
       if (!plan || id !== plan.id) throw Error('日计划不存在')
       stop()
       const run = active()
-      if (run?.status === 'starting') close(run, 'blocked', '计划已停用')
+      if (run?.status === 'starting' && run.source === 'scheduled') close(run, 'blocked', '计划已停用')
       return list()[0]
     }, true)
   }
@@ -124,12 +146,30 @@ export function dailyPlans(db, verify, clock = Date.now) {
     return key
   }
 
-  function close(run, status, reason) {
-    db.prepare('UPDATE daily_runs SET status=?,reason=? WHERE key=?').run(status, reason, run.key)
-    db.prepare('UPDATE daily_plan SET last_day=?').run(run.day)
+  function manual(snapshot, day, argument) {
+    return atomic(() => {
+      const previous = typeof day === 'string' && occupied(day)
+      if (previous) return { run: runById(previous.key) }
+      const started = Number(clock())
+      if (targetDate(argument, new Date(started)).day !== day)
+        throw Object.assign(Error('日记日期无效'), { code: 'invalid_input' })
+      if (active() || unresolved())
+        throw Object.assign(Error('上一轮仍在执行或未确认退出'), { code: 'invalid_input' })
+      const saved = checked(snapshot, verify), key = randomUUID()
+      db.prepare(`INSERT INTO daily_runs(day,key,status,reason,started,source,argument,snapshot)
+        VALUES(?,?,'starting','',?,'manual',?,?)`).run(day, key, started, argument, JSON.stringify(saved))
+      const job = { id: 1, key, day, cwd: saved.cwd, command: saved.command, snapshot: saved, manual: true, argument: day }
+      return { job, run: runById(key) }
+    }, true)
+  }
+
+  function close(run, status, reason, artifact) {
+    db.prepare('UPDATE daily_runs SET status=?,reason=?,artifact=? WHERE key=?')
+      .run(status, reason, artifact ? JSON.stringify(artifact) : null, run.key)
+    if (run.source === 'scheduled') db.prepare('UPDATE daily_plan SET last_day=?').run(run.day)
     if (status === 'unknown') {
       if (run.pid) db.prepare('INSERT OR IGNORE INTO daily_unresolved VALUES(?)').run(run.pid)
-      stop()
+      if (run.source === 'scheduled') stop()
     }
   }
 
@@ -144,14 +184,30 @@ export function dailyPlans(db, verify, clock = Date.now) {
     return false
   }
 
+  // Only scheduling advances the calendar. Split missed ranges around occupied dates.
+  function advance(first, end) {
+    const taken = db.prepare('SELECT day FROM daily_runs WHERE day BETWEEN ? AND ? ORDER BY day').all(first, end)
+    function miss(last) {
+      if (first <= last) record(last, 'missed', `已错过 ${first} 至 ${last} 的计划，未补跑`)
+    }
+    for (const { day } of taken) {
+      miss(shift(day, -1))
+      first = shift(day, 1)
+    }
+    miss(end)
+    db.prepare('UPDATE daily_plan SET through=?').run(end)
+  }
+
   function claim() {
     return atomic(() => {
       const plan = load()
       if (!plan || plan.enabled_at === null) return
       const now = new Date(clock()), day = dayOf(now), first = nextDay(plan)
-      const end = minute(now) > due ? day : shift(day, -1)
-      if (first <= end) record(end, 'missed', `已错过 ${first} 至 ${end} 的计划，未补跑`)
-      if (first > day || minute(now) !== due) return
+      if (first > day) return
+      const dueNow = minute(now) === due && !occupied(day)
+      const end = minute(now) < due || dueNow ? shift(day, -1) : day
+      if (first <= end) advance(first, end)
+      if (!dueNow) return
       if (active() || unresolved()) {
         record(day, 'blocked', '上一轮仍在执行或未确认退出')
         return
@@ -167,6 +223,7 @@ export function dailyPlans(db, verify, clock = Date.now) {
         return
       }
       const key = record(day, 'starting', '', ready.getTime())
+      db.prepare('UPDATE daily_runs SET snapshot=? WHERE key=?').run(plan.snapshot, key)
       return { id: plan.id, key, day, cwd: snapshot.cwd, command: snapshot.command, snapshot }
     })
   }
@@ -176,22 +233,26 @@ export function dailyPlans(db, verify, clock = Date.now) {
   }
 
   function beforeSend(job, { pid, session }) {
-    let started
+    let started, manualRun
     function timely() {
       const now = new Date(clock())
-      return dayOf(now) === job.day && minute(now) >= due && minute(now) <= due + 1 &&
+      return (manualRun || (dayOf(now) === job.day && minute(now) >= due && minute(now) <= due + 1)) &&
         now >= started && now - started < 120000
     }
     const reserved = atomic(() => {
       const run = active()
       if (!matches(job, run) || run.status !== 'starting') return false
-      const plan = load()
+      manualRun = run.source === 'manual'
+      const plan = manualRun ? null : load()
+      const saved = manualRun ? run.snapshot : plan?.snapshot
+      const authorized = manualRun ? job.manual === true && job.argument === run.day
+        : plan?.enabled_at != null && !job.manual && !job.argument
       let reason
-      if (plan.enabled_at === null || !job.snapshot || job.cwd !== job.snapshot.cwd || job.command !== job.snapshot.command ||
-        JSON.stringify(job.snapshot) !== plan.snapshot) reason = '计划已更改'
+      if (!authorized || !job.snapshot || job.cwd !== job.snapshot.cwd || job.command !== job.snapshot.command ||
+        JSON.stringify(job.snapshot) !== saved) reason = '计划或执行参数已更改'
       else if (!Number.isSafeInteger(pid) || pid <= 0 || typeof session !== 'string' || !session.trim()) reason = '执行会话无效'
       else {
-        try { checked(JSON.parse(plan.snapshot), verify) } catch { reason = '项目或授权核验未通过' }
+        try { checked(JSON.parse(saved), verify) } catch { reason = '项目或授权核验未通过' }
       }
       started = run.started
       if (!timely()) reason = '已超出发送时间'
@@ -207,12 +268,12 @@ export function dailyPlans(db, verify, clock = Date.now) {
     return false
   }
 
-  function finish(job, { status, reason = '' }) {
+  function finish(job, { status, reason = '', artifact }) {
     return atomic(() => {
       const run = active()
-      if (!matches(job, run) || !['completed', 'blocked', 'failed', 'unknown'].includes(status) ||
-        (status === 'completed' && run.status !== 'sending')) return false
-      close(run, status, reason)
+      if (!matches(job, run) || !['completed', 'existing', 'unverified', 'blocked', 'failed', 'unknown'].includes(status) ||
+        (['completed', 'unverified'].includes(status) && run.status !== 'sending')) return false
+      close(run, status, reason, artifact)
       return true
     })
   }
@@ -221,13 +282,14 @@ export function dailyPlans(db, verify, clock = Date.now) {
     atomic(() => {
       const run = active()
       if (run?.status === 'starting') close(run, 'blocked', '启动中断，未发送')
-      if (run?.status === 'sending') close(run, 'unknown', '发送结果未知，已停用，请核对后再启用')
+      if (run?.status === 'sending') close(run, 'unknown', run.source === 'manual'
+        ? '发送结果未知，请核对日记' : '发送结果未知，已停用，请核对后再启用')
     })
   }
 
-  const outbox = () => db.prepare(`SELECT key,'work' AS project,day,status,reason FROM daily_runs
+  const outbox = () => db.prepare(`SELECT key,key AS runId,source,'work' AS project,day,status,reason FROM daily_runs
     WHERE reported=0 AND status NOT IN ('starting','sending') ORDER BY day LIMIT 8`).all().map(row => ({ ...row }))
   const ack = key => db.prepare(`UPDATE daily_runs SET reported=1 WHERE key=? AND reported=0
     AND status NOT IN ('starting','sending')`).run(key).changes === 1
-  return { enable, disable, generation, list, claim, beforeSend, finish, recover, outbox, ack }
+  return { enable, disable, generation, list, claim, manual, runs, runById, beforeSend, finish, recover, outbox, ack }
 }

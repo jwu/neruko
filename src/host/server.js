@@ -105,7 +105,7 @@ export async function runHost(dir, { temporary = false, ready, preview } = {}) {
         return
       }
       clearTimeout(idle)
-      idle = setTimeout(shutdown, 100)
+      idle = setTimeout(host.planBusy() ? checkIdle : shutdown, 100)
     }
   }
   function shutdown() {

@@ -39,6 +39,145 @@ function setup(t, initialize) {
   return { ...open(), file, open, snapshot, at, revoke() { revoked = true } }
 }
 
+test('一次性认领和外层事务一起回滚，重开后按同一编号核对快照和回报', t => {
+  const { db, plans, snapshot, open } = setup(t)
+  const day = '2026-03-06'
+  db.exec('BEGIN IMMEDIATE')
+  const rolled = plans.manual(snapshot, day, '03-06')
+  db.exec('ROLLBACK')
+  assert.equal(plans.runById(rolled.run.runId), undefined)
+  const { job, run } = plans.manual(snapshot, day, '03-06')
+  assert.deepEqual(run, { runId: job.key, day, project: 'work', command: '/daily-note', argument: '03-06',
+    source: 'manual', status: 'starting', reason: '' })
+  assert.equal(job.manual, true)
+  assert.equal(job.argument, day)
+  assert.deepEqual(plans.list(), [])
+  db.close()
+  const second = open().plans
+  assert.deepEqual(second.manual(snapshot, day, day), { run })
+  assert.equal(second.beforeSend(job, session), true)
+  assert.equal(second.finish(job, { status: 'unverified' }), true)
+  const terminal = { ...run, status: 'unverified' }
+  assert.deepEqual(second.runs(), [terminal])
+  assert.deepEqual(second.manual(snapshot, day, day), { run: terminal })
+  assert.equal(second.outbox()[0].runId, job.key)
+  assert.equal(second.outbox()[0].source, 'manual')
+  second.ack(job.key)
+  assert.deepEqual(open().plans.runById(job.key), terminal)
+})
+
+test('手动需核实范围和日期，拒绝忙碌请求不占用异日', t => {
+  const { plans, snapshot, at } = setup(t)
+  for (const day of ['2026-02-29', '2026-03-08', '2026-3-7'])
+    assert.throws(() => plans.manual(snapshot, day, day), { code: 'invalid_input' })
+  assert.throws(() => plans.manual(snapshot, '2026-03-06', ''), { code: 'invalid_input' })
+  assert.throws(() => plans.manual({ ...snapshot, project: 'other' }, '2026-03-07', ''), /范围/)
+  plans.enable(snapshot)
+  at('2026-03-07T23:50:00')
+  const job = plans.claim()
+  assert.throws(() => plans.manual(snapshot, '2026-03-05', '03-05'), { code: 'invalid_input' })
+  assert.equal(plans.runs().length, 1)
+  plans.finish(job, { status: 'failed' })
+  assert.ok(plans.manual(snapshot, '2026-03-05', '03-05').job)
+})
+
+test('手动不受计划停用影响，跨午夜仍在 120 秒内，产物元数据持久化', t => {
+  const { plans, snapshot, at, open } = setup(t)
+  const { id } = plans.enable(snapshot)
+  at('2026-03-07T23:59:00')
+  const { job } = plans.manual(snapshot, '2026-03-06', '03-06')
+  plans.disable(id)
+  at('2026-03-08T00:00:59')
+  assert.equal(plans.beforeSend(job, session), true)
+  const artifact = { path: '2026-03-06.md', bytes: 12, digest: 'fixture' }
+  assert.equal(plans.finish(job, { status: 'completed', artifact }), true)
+  const second = open().plans
+  assert.deepEqual(second.runById(job.key).artifact, artifact)
+  assert.deepEqual(second.runs()[0].artifact, artifact)
+  assert.equal(second.list()[0].enabled, false)
+})
+
+for (const condition of ['超时', '回拨', '篡改快照', '变更日期参数', '撤权']) {
+  test(`手动发送前${condition}拦截并保留原编号`, t => {
+    const { plans, snapshot, at, revoke } = setup(t)
+    const { job } = plans.manual(snapshot, '2026-03-07', '')
+    if (condition === '超时') at('2026-03-07T23:51:59')
+    if (condition === '回拨') at('2026-03-07T23:49:58')
+    if (condition === '篡改快照') job.snapshot.version++
+    if (condition === '变更日期参数') job.argument = '03-07'
+    if (condition === '撤权') revoke()
+    assert.equal(plans.beforeSend(job, session), false)
+    const { run } = plans.manual(snapshot, job.day, '')
+    assert.equal(run.runId, job.key)
+    assert.equal(run.status, 'blocked')
+  })
+}
+
+test('手动失联重启保留计划，旧进程退出前不允许再启动', t => {
+  const { db, plans, at, snapshot, open } = setup(t)
+  plans.enable(snapshot)
+  const generation = plans.generation()
+  const { job } = plans.manual(snapshot, '2026-03-07', '')
+  assert.equal(plans.beforeSend(job, session), true)
+  db.close()
+  const second = open().plans
+  second.recover()
+  assert.equal(second.generation(), generation)
+  assert.equal(second.list()[0].enabled, true)
+  assert.equal(second.manual(snapshot, job.day, '').run.status, 'unknown')
+  const probe = t.mock.method(process, 'kill', () => true)
+  at('2026-03-08T23:50:00')
+  assert.throws(() => second.manual(snapshot, '2026-03-08', ''), { code: 'invalid_input' })
+  assert.equal(second.claim(), undefined)
+  assert.equal(second.list()[0].last.status, 'blocked')
+  assert.deepEqual(probe.mock.calls.map(call => call.arguments), [[session.pid, 0], [session.pid, 0]])
+  probe.mock.mockImplementation(() => { throw Object.assign(Error(), { code: 'ESRCH' }) })
+  at('2026-03-09T23:50:00')
+  assert.equal(second.claim().day, '2026-03-09')
+})
+
+test('今天手动占用顺延排期，补记按空档合并，旧日手动不回拨计划', t => {
+  const { plans, snapshot, at } = setup(t)
+  plans.enable(snapshot)
+  at('2026-03-12T10:00:00')
+  for (const day of ['2026-03-09', '2026-03-11', '2026-03-12']) {
+    const { job } = plans.manual(snapshot, day, day)
+    assert.equal(plans.finish(job, { status: 'existing' }), true)
+  }
+  assert.match(plans.list()[0].nextAt, /^2026-03-13/)
+  at('2026-03-12T23:50:00')
+  assert.equal(plans.claim(), undefined)
+  const missed = plans.outbox().filter(row => row.status === 'missed')
+  assert.deepEqual(missed.map(row => row.day), ['2026-03-08', '2026-03-10'])
+  assert.match(missed[0].reason, /03-07.*03-08/)
+  assert.match(missed[1].reason, /03-10.*03-10/)
+  assert.equal(plans.manual(snapshot, missed[0].day, '03-08').run.runId, missed[0].key)
+  plans.finish(plans.manual(snapshot, '2026-03-06', '03-06').job, { status: 'existing' })
+  at('2026-03-07T23:50:00')
+  assert.equal(plans.claim(), undefined)
+  at('2026-03-13T23:50:00')
+  const job = plans.claim()
+  assert.equal(plans.manual(snapshot, job.day, '').run.runId, job.key)
+})
+
+test('旧库的计划记录可查，最近二十条按领取顺序返回', t => {
+  const { plans, snapshot, open } = setup(t, db => db.exec(`CREATE TABLE daily_runs (
+    day TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+    started INTEGER, pid INTEGER, session TEXT, reported INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO daily_runs(day,key,status,reason) VALUES('2026-03-07','old','completed','完成')`))
+  const old = { runId: 'old', day: '2026-03-07', project: 'work', command: '/daily-note', argument: '',
+    source: 'scheduled', status: 'completed', reason: '完成' }
+  assert.deepEqual(plans.manual(snapshot, old.day, ''), { run: old })
+  for (let i = 21; i >= 1; i--) {
+    const day = `2026-02-${String(i).padStart(2, '0')}`
+    plans.finish(plans.manual(snapshot, day, day).job, { status: 'existing' })
+  }
+  const second = open().plans
+  assert.equal(second.runs().length, 20)
+  assert.equal(second.runs()[0].day, '2026-02-01')
+  assert.deepEqual(second.runById('old'), old)
+})
+
 test('启用严格取下次，嵌套事务可回滚，重复启用和多连接共用同一日记录', t => {
   const { db, plans, at, open, snapshot } = setup(t)
   db.exec('BEGIN IMMEDIATE')
@@ -132,7 +271,7 @@ test('范围固定，撤权后启用和领取均需复验，停用不依赖原�
   assert.notEqual(plans.generation(), disabled)
 })
 
-test('独立线程同时抢占同一日，只有一个连接拿到任务', async t => {
+for (const mixed of [false, true]) test(`独立线程${mixed ? '手动与计划' : '计划之间'}同时抢占同一日，只有一个连接拿到任务`, async t => {
   const { plans, snapshot, file } = setup(t)
   plans.enable(snapshot)
   const source = `
@@ -142,21 +281,24 @@ test('独立线程同时抢占同一日，只有一个连接拿到任务', async
     const db = new DatabaseSync(workerData.file, { timeout: 3000 })
     const plans = dailyPlans(db, () => {}, () => workerData.now)
     parentPort.postMessage('ready')
-    parentPort.once('message', () => {
-      const job = plans.claim()
+    parentPort.once('message', mode => {
+      const result = mode === 'manual' ? plans.manual(workerData.snapshot, '2026-03-07', '') : { job: plans.claim() }
       db.close()
-      parentPort.postMessage(job)
+      parentPort.postMessage(result)
     })`
-  const workerData = { file, now: Date.parse('2026-03-07T23:50:00') }
-  const workers = [1, 2].map(() => new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), { workerData }))
+  const workerData = { file, snapshot, now: Date.parse('2026-03-07T23:50:00') }
+  const modes = mixed ? ['manual', 'claim', 'manual'] : ['claim', 'claim']
+  const workers = modes.map(() => new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), { workerData }))
   t.after(() => Promise.all(workers.map(w => w.terminate())))
   await Promise.all(workers.map(w => once(w, 'message')))
-  const jobs = await Promise.all(workers.map(w => {
+  const results = await Promise.all(workers.map(async (w, i) => {
     const result = once(w, 'message')
-    w.postMessage('claim')
-    return result
+    w.postMessage(modes[i])
+    return (await result)[0]
   }))
-  assert.equal(jobs.flat().filter(Boolean).length, 1)
+  const jobs = results.map(result => result.job).filter(Boolean)
+  assert.equal(jobs.length, 1)
+  for (const [i, mode] of modes.entries()) if (mode === 'manual') assert.equal(results[i].run.runId, jobs[0].key)
 })
 
 test('发送许可必须独立提交，外层回报事务回滚后仍可重新发布', t => {

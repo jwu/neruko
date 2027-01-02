@@ -20,7 +20,7 @@ export function runtime(dir, { preview, link, clock, createLead } = {}) {
     try { if (daily) daily.tick() }
     catch { console.error('日记计划检查或回报遇阻，下次检查时重试') }
   }
-  const execute = operations(dir, box, { preview, link })
+  const execute = operations(dir, box, { preview, link, daily })
   const actions = preview ? undefined : openActions(dir, execute)
   const discover = preview ? undefined : address => execute('discover', address ? { address } : {})
   let opening
@@ -186,7 +186,7 @@ export function runtime(dir, { preview, link, clock, createLead } = {}) {
   return {
     call,
     start,
-    scheduled: () => !!daily && (daily.busy() || box.plans.list().some(plan => plan.enabled)),
+    scheduled: () => !!daily && box.plans.list().some(plan => plan.enabled),
     stopPlans: () => { if (daily) daily.stop() },
     planBusy: () => !!daily && daily.busy(),
     agentReport({ address, project, cwd, id, message }) {

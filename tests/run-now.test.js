@@ -1,6 +1,9 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runHost } from '../src/host/server.js'
@@ -38,7 +41,7 @@ exit 1
   try {
     await client.call('recordProject', { project: 'work', machine: 'local', cwd })
     run = await client.call('runNow', { project: 'work', command: '/daily-note', argument: '2020-01-01',
-      confirmDate: '2020-01-01', confirmPath: cwd, existingOnly: false })
+      confirmDate: '2020-01-01', confirmPath: cwd, confirmUpdate: true })
     assert.equal(run.status, 'starting')
   } finally { client.close() }
   await done
@@ -85,42 +88,130 @@ async function setup(t, handler, plan = true) {
   } }
   let host = runtime(home, options)
   t.after(async () => {
-    await host.close()
+    await host?.close()
     if (old === undefined) delete process.env.HOME
     else process.env.HOME = old
     rmSync(home, { recursive: true, force: true })
   })
   const call = (...args) => host.call(...args)
-  const request = { project: 'work', command: '/daily-note', argument: '01-03', confirmDate: day, confirmPath: cwd, existingOnly: false }
+  const request = { project: 'work', command: '/daily-note', argument: '01-03', confirmDate: day, confirmPath: cwd, confirmUpdate: true }
   await call('recordProject', { project: 'work', machine: 'local', cwd })
   if (plan) await call('enableDaily', { project: 'work', command: '/daily-note', confirmPath: cwd, time: '23:50' })
-  return { launches, sends, path, cwd, call, request, run: overrides => call('runNow', { ...request, ...overrides }),
-    set: time => { now = Date.parse(time) }, async reopen(preview) {
+  return { home, async close() { await host.close(); host = undefined }, launches, sends, path, cwd, call, request, run: overrides => call('runNow', { ...request, ...overrides }),
+    set: time => { now = Date.parse(time) }, async reopen(preview, start = true) {
       await host.close()
       host = runtime(home, { ...options, preview })
-      await call('plans')
+      if (start) await call('plans')
     } }
 }
 
-test('已有日记只核实，同日短日期、完整日期和计划共用编号，次日计划不变', async t => {
+const check = { project: 'work', command: '/daily-note', argument: '01-03' }
+test('只读资格查询不启动 Host，也不在首次 RPC 触发到点的计划', async t => {
   const f = await setup(t)
+  f.set(day + 'T23:50:01')
+  await f.reopen(undefined, false)
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../neruko.js', import.meta.url)),
+    'run-check', 'work', '/daily-note', '01-03'], {
+    env: { HOME: f.home, NERUKO_HOME: f.home }, encoding: 'utf8', timeout: 5000,
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /没有运行中的 Host/)
+  assert.equal(existsSync(join(f.home, '.host')), false)
+  assert.equal((await f.call('runCheck', check)).eligible, true)
+  assert.deepEqual(f.launches, [])
+  await f.call('plans')
+  assert.deepEqual(f.sends, [undefined])
+})
+
+test('仅查询资格后断开，尚未开始调度的临时 Host 不转常驻或认领', async t => {
+  const f = await setup(t)
+  await f.close()
+  t.mock.method(Date, 'now', () => Date.parse(day + 'T23:50:01'))
+  mkdirSync(join(f.home, '.pi/agent/bin'), { recursive: true })
+  writeFileSync(join(f.home, '.pi/agent/bin/pi'), '#!/bin/sh\ntouch "$HOME/launched"\nexit 1\n', { mode: 0o700 })
+  const ready = Promise.withResolvers()
+  const done = runHost(f.home, { temporary: true, ready: ready.resolve })
+  await ready.promise
+  const client = await connect(f.home)
+  try { assert.equal((await client.call('runCheck', check)).eligible, true) }
+  finally { client.close() }
+  const timer = setTimeout(async () => {
+    const cleanup = await connect(f.home).catch(() => null)
+    try { await cleanup?.call('shutdown') } finally { cleanup?.close() }
+  }, 2000)
+  try { await done } finally { clearTimeout(timer) }
+  const db = new DatabaseSync(join(f.home, 'inbox.sqlite'), { readOnly: true })
+  try { assert.equal(db.prepare('SELECT count(*) AS n FROM daily_runs').get().n, 0) }
+  finally { db.close() }
+  assert.equal(existsSync(join(f.home, 'launched')), false)
+})
+
+const oldId = '44cefd45-d604-45da-8808-418d46246abd'
+function legacy(home) {
+  const db = new DatabaseSync(join(home, 'inbox.sqlite'))
+  try {
+    db.prepare(`INSERT INTO daily_runs(day,key,status,source,argument,reason,reported)
+      VALUES(?,?,'existing','manual','01-03','旧核验',1)`).run(day, oldId)
+  } finally { db.close() }
+}
+
+for (const scheduled of [false, true]) test(`旧核验保留，${scheduled ? '定时' : '手动'}执行已有日记，同日只发送一次`, async t => {
+  const f = await setup(t, ({ path }) => {
+    const original = readFileSync(path, 'utf8')
+    assert.equal(original, placeholder)
+    writeFileSync(path, original.replace('美好的一天，从这里开始', 'SYNTHETIC_PRIVATE'))
+    return { status: 'completed', reason: 'settled' }
+  })
   writeFileSync(f.path, placeholder)
-  const run = await f.run({ existingOnly: true })
-  assert.equal(run.status, 'existing')
-  assert.equal(run.artifact.logState, 'placeholder')
-  assert.equal(run.artifact.path, f.path)
-  for (const argument of [day, '']) assert.equal((await f.run({ argument })).runId, run.runId)
+  legacy(f.home)
+  await f.reopen()
+  assert.equal((await f.call('runCheck', check)).eligible, true)
+  assert.equal(f.launches.length, 0)
+  assert.match((await f.call('plans')).plans[0].nextAt, /^2027-01-03T23:50/)
+  if (scheduled) {
+    f.set(day + 'T23:50:01')
+    await f.reopen()
+  }
+  const { runId } = await f.run()
+  assert.notEqual(runId, oldId)
+  for (const argument of [day, '']) assert.equal((await f.run({ argument })).runId, runId)
   f.set(day + 'T23:50:02')
   await f.reopen()
-  assert.equal(f.launches.length, 0)
-  assert.equal(readFileSync(f.path, 'utf8'), placeholder)
+  const receipt = await f.call('runResult', { runId })
+  assert.equal(receipt.status, 'completed')
+  assert.equal(receipt.invoked, true)
+  assert.equal(receipt.before.logState, 'placeholder')
+  assert.equal(receipt.artifact.logState, 'present')
+  assert.notEqual(receipt.before.digest, receipt.artifact.digest)
+  assert.equal(receipt.artifact.path, f.path)
+  const old = await f.call('runResult', { runId: oldId })
+  assert.equal(old.status, 'existing')
+  assert.equal(old.invoked, false)
+  assert.equal((await f.call('runCheck', check)).eligible, false)
+  assert.equal(f.launches.length, 1)
+  assert.deepEqual(f.sends, [scheduled ? undefined : day])
+  assert.match(readFileSync(f.path, 'utf8'), /SYNTHETIC_PRIVATE[\s\S]*N\/A/)
   const [plan] = (await f.call('plans')).plans
   assert.equal(plan.enabled, true)
   assert.match(plan.nextAt, /^2027-01-04T23:50/)
   assert.equal((await f.call('recent')).length, 1)
-  f.set('2027-01-04T23:50:00')
+})
+
+for (const original of [placeholder, contents]) test('已调用但原文未变，保留产物和同日去重 ' + original.length, async t => {
+  const f = await setup(t, 'unchanged')
+  writeFileSync(f.path, original)
+  const { runId } = await f.run()
   await f.reopen()
-  assert.deepEqual(f.sends, [undefined])
+  const result = await f.call('runResult', { runId })
+  assert.equal(result.invoked, true)
+  assert.equal(result.status, 'unverified')
+  assert.deepEqual(result.before, result.artifact)
+  assert.equal(readFileSync(f.path, 'utf8'), original)
+  assert.equal((await f.run()).runId, runId)
+  assert.deepEqual(f.sends, [day])
+  const [report] = await f.call('recent')
+  assert.match(report.body, /已确认调用，文件无变化/)
+  assert.match(report.body, original === placeholder ? /仍为默认开场白/ : /非默认正文/)
 })
 
 test('未配置计划也可独立立即执行，发送规范日期并回读文件证据，重启后不再写入', async t => {
@@ -154,25 +245,27 @@ test('不同日期遇忙不抢占，断线后保留未知及现场证据，手�
   await f.reopen()
   const b = await f.run()
   assert.equal(b.status, 'unknown')
+  assert.equal(b.invoked, null)
+  assert.equal(b.before.state, 'absent')
   assert.equal(b.observed.logState, 'present')
   assert.equal(b.runId, a.runId)
   assert.equal((await f.call('plans')).plans[0].enabled, true)
   assert.deepEqual(f.sends, [day])
 })
 
-for (const [mode, status] of [['unchanged', 'unverified'], ['appeared', 'existing']]) {
+for (const [mode, status] of [['unchanged', 'unverified'], ['appeared', 'completed']]) {
   test(`发送前出现文件或回合无产物时不误报成功 ${mode}`, async t => {
     const f = await setup(t, mode)
     const { runId } = await f.run()
     await f.reopen()
     assert.equal((await f.call('runResult', { runId })).status, status)
-    assert.equal(f.sends.length, mode === 'appeared' ? 0 : 1)
+    assert.equal(f.sends.length, 1)
   })
 }
 
 test('跨日确认失效，拒绝错日期、错路径、额外参数、符号链接及预览写入', async t => {
   const f = await setup(t)
-  for (const p of [{ existingOnly: true }, { confirmDate: '2026-01-03' }, { confirmPath: '/tmp' }, { project: 'other' },
+  for (const p of [{ existingOnly: true }, { existingOnly: false }, { confirmUpdate: false }, { confirmDate: '2026-01-03' }, { confirmPath: '/tmp' }, { project: 'other' },
     { command: '/other' }, { argument: '01-03 test' }, { address: 't999' }])
     await assert.rejects(f.run(p), { code: 'invalid_input' })
   const { id } = await f.call('terminalAction', { kind: 'runNow', project: 'work', command: '/daily-note', argument: '' })

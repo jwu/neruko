@@ -74,7 +74,7 @@ export function planManager(db, registry, clock = Date.now) {
       const file = inspectDiary(previous.cwd, day, true)
       if (file.state === 'unsafe') invalid('无法安全核对目标日记，不执行')
       return { ...base, machine: 'local', cwd: previous.cwd, identity, day, checkedOn,
-        existing: file.state === 'present', command: input.command, argument: input.argument }
+        mode: 'execute-v2', command: input.command, argument: input.argument }
     }
     const generation = plans.generation()
     if (kind === 'disableDaily') {
@@ -100,11 +100,10 @@ export function planManager(db, registry, clock = Date.now) {
       if (kind === 'register') result = saved.previous ?? { ...registry.register(project, machine, cwd) }
       else if (kind === 'enableDaily') result = plans.enable({ project, machine, cwd, version: bindingVersion, identity, time, command })
       else if (kind === 'runNow') {
-        if (busy && !db.prepare('SELECT 1 FROM daily_runs WHERE day=?').get(saved.day))
+        if (busy && !plans.occupied(saved.day))
           invalid('上一轮仍在执行，请稍后核对')
         result = plans.manual({ project, machine, cwd, version: bindingVersion, identity, time: '23:50', command },
           saved.day, saved.argument)
-        if (result.job) result.job.existing = saved.existing
       } else result = plans.disable(planId)
       db.exec('COMMIT')
       return result
@@ -116,7 +115,7 @@ export function planManager(db, registry, clock = Date.now) {
   function inspectRun(runId) {
     const run = plans.runById(runId)
     if (!run) invalid('找不到该运行编号')
-    const { snapshot } = db.prepare('SELECT snapshot FROM daily_runs WHERE key=?').get(runId)
+    const snapshot = plans.savedSnapshot(runId)
     try {
       if (!snapshot) return run
       const saved = JSON.parse(snapshot)
@@ -127,5 +126,11 @@ export function planManager(db, registry, clock = Date.now) {
     }
   }
   const runs = () => plans.runs().map(run => run.status === 'unknown' ? inspectRun(run.runId) : run)
-  return { ...plans, prepare, apply, inspectRun, runs }
+  function checkRun(input) {
+    const { day, project, command, cwd } = prepare({ ...input, kind: 'runNow' })
+    const prior = plans.occupied(day)
+    return { project, command, day, cwd, eligible: plans.available(day),
+      runId: prior?.key ?? null, requiresConfirmation: true }
+  }
+  return { ...plans, prepare, apply, inspectRun, runs, checkRun }
 }

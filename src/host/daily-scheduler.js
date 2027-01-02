@@ -6,18 +6,24 @@ const results = { completed: '命令回合已结束', failed: '执行失败', un
 const reasons = { identity: '专属 Lead 忙或身份不匹配', template: '项目模板不匹配', session: '会话未就绪',
   cancelled: '授权或执行条件已变化', unavailable: '专属 Lead 无法启动或暂不可用', run_error: '模型或工具返回错误' }
 
-function existing(artifact) {
-  const reason = artifact.logState === 'placeholder' ? '日志仍为默认开场白，未覆盖。' : '保留现有文件，未覆盖。'
-  return { status: 'existing', reason, artifact }
+function evidence({ invoked, before, artifact }) {
+  const call = invoked === true ? '已确认调用' : invoked === false ? '未调用' : '调用未核实'
+  const file = !before || !artifact || before.state === 'unsafe' || artifact.state === 'unsafe'
+    ? '文件变化未知' : before.state !== artifact.state || before.digest !== artifact.digest ? '文件有变化' : '文件无变化'
+  const log = artifact?.logState === 'placeholder' ? '日志仍为默认开场白' :
+    artifact?.logState === 'present' ? '日志有非默认正文' : artifact?.logState === 'empty' ? '日志为空' :
+      artifact?.state === 'absent' ? '日记不存在' : '日志未核实'
+  return `${call}，${file}，${log}。`
 }
 
 function outcome(receipt, before, artifact) {
-  if (receipt?.status === 'failed') return { status: 'failed', reason: reasons.run_error, artifact }
+  if (receipt?.status === 'failed' && receipt.reason === 'run_error')
+    return { status: 'failed', invoked: true, reason: reasons.run_error, artifact }
   if (receipt?.status !== 'completed' || receipt.reason !== 'settled')
-    return { status: 'unknown', reason: '缺少完整执行回执，不会重发。', artifact }
+    return { status: 'unknown', invoked: null, reason: '缺少完整执行回执，不会重发。', artifact }
   if (artifact.state !== 'present' || artifact.logDigest === before.logDigest || artifact.logState !== 'present')
-    return { status: 'unverified', reason: '命令回合已结束，未核实有效日志变化，请核对。', artifact }
-  return { status: 'completed', reason: '已核实日记文件变化且日志有内容，内容未验收。', artifact }
+    return { status: 'unverified', invoked: true, reason: '命令回合已结束，未核实有效日志变化，请核对。', artifact }
+  return { status: 'completed', invoked: true, reason: '已核实日记文件变化且日志有内容，内容未验收。', artifact }
 }
 
 export function dailyScheduler(box, createLead = dailyLead) {
@@ -38,7 +44,7 @@ export function dailyScheduler(box, createLead = dailyLead) {
     }
     for (const event of plans.outbox()) {
       const source = event.source === 'manual' ? '立即执行' : '每日计划'
-      const body = `[${source}] ${event.day} /daily-note ${results[event.status]}。${event.reason} 运行 ${event.key}`
+      const body = `[${source}] ${event.day} /daily-note ${results[event.status]}。${event.reason} ${evidence(event)} 运行 ${event.key}`
       box.publishPlan(event, body)
     }
   }
@@ -46,8 +52,7 @@ export function dailyScheduler(box, createLead = dailyLead) {
     const inspect = () => inspectDiary(job.cwd, job.day)
     let sent = false, before, receipt
     const initial = inspect()
-    if (job.manual && initial.state === 'present') return existing(initial)
-    if (initial.state === 'unsafe' || job.existing) return { status: 'blocked', reason: '无法安全核实原日记文件。' }
+    if (initial.state === 'unsafe') return { status: 'blocked', reason: '无法安全核实原日记文件。' }
     try {
       if (lead && identity !== job.snapshot.identity) {
         retire()
@@ -62,19 +67,14 @@ export function dailyScheduler(box, createLead = dailyLead) {
         beforeSend(identity) {
           if (closed || sent) return false
           before = inspect()
-          if (before.state === 'unsafe' || job.manual && before.state !== 'absent') return false
-          if (!plans.beforeSend(job, identity)) return false
-          if (job.manual) {
-            before = inspect()
-            if (before.state !== 'absent') return false
-          }
+          if (before.state === 'unsafe') return false
+          if (!plans.beforeSend(job, { ...identity, before })) return false
           sent = true
           return true
         } })
     } catch { /* A missing receipt after reservation is never grounds for a retry. */ }
     if (!sent) {
-      if (job.manual && before?.state === 'present') return existing(before)
-      return { status: 'blocked', reason: reasons[receipt?.reason] ?? reasons.unavailable }
+      return { status: 'blocked', invoked: false, reason: reasons[receipt?.reason] ?? reasons.unavailable }
     }
     return outcome(receipt, before, inspect())
   }
@@ -91,13 +91,7 @@ export function dailyScheduler(box, createLead = dailyLead) {
   function submit(snapshot) {
     if (closed) throw Object.assign(Error('Host 正在停止'), { code: 'invalid_input' })
     const { job, run } = plans.apply(snapshot, busy())
-    if (job?.existing) {
-      const file = inspectDiary(job.cwd, job.day)
-      const result = file.state === 'present' ? existing(file) :
-        { status: 'blocked', reason: '原日记文件已变化，未执行。' }
-      unsaved = { job, result }
-      try { flush() } catch { console.error('日记核验结果等待保存或投递，将重试') }
-    } else if (job) start(job)
+    if (job) start(job)
     return plans.inspectRun(run.runId)
   }
   function tick() {

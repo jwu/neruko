@@ -122,6 +122,7 @@ export function runtime(dir, { preview, link, clock, createLead } = {}) {
   }, 1000)
 
   async function call(method, params, signal) {
+    if (method === 'runCheck') return execute(method, params)
     if (method === 'previewInfo' && preview) return { pid: process.pid, preview }
     // A standalone tick must return the IDs it creates, including overdue ones.
     if (method === 'tick') started = true
@@ -186,7 +187,7 @@ export function runtime(dir, { preview, link, clock, createLead } = {}) {
   return {
     call,
     start,
-    scheduled: () => !!daily && box.plans.list().some(plan => plan.enabled),
+    scheduled: () => started && !!daily && box.plans.list().some(plan => plan.enabled),
     stopPlans: () => { if (daily) daily.stop() },
     planBusy: () => !!daily && daily.busy(),
     agentReport({ address, project, cwd, id, message }) {

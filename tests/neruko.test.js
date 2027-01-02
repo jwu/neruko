@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -230,7 +230,7 @@ test('前台聊天登记、启停计划和立即运行均需确认，按 runs �
   const dir = realpathSync(temp(t))
   const cwd = join(dir, 'dev/jwu/work')
   mkdirSync(join(cwd, '.pi/prompts'), { recursive: true })
-  writeFileSync(join(cwd, '.pi/prompts/daily-note.md'), 'fixture', { mode: 0o600 })
+  writeFileSync(join(cwd, '.pi/prompts/daily-note.md'), 'fixture $1', { mode: 0o600 })
   const register = { kind: 'register', project: 'work', machine: 'local', cwd }
   const enable = { kind: 'enableDaily', project: 'work', time: '23:50', command: '/daily-note' }
   const disable = { kind: 'disableDaily', project: 'work', id: 1 }
@@ -251,10 +251,17 @@ test('前台聊天登记、启停计划和立即运行均需确认，按 runs �
   })
   assert.equal(homedir(), dir)
   const box = inbox(dir, () => assert.fail('不应调用外部命令'), () => new Date(2026, 0, 2, 12).getTime())
-  const createLead = t.mock.fn(() => assert.fail('已有文件不得启动 Lead'))
+  const path = join(cwd, '01-daily-日记/2026-01-01.md')
+  const sends = []
+  const createLead = t.mock.fn(() => ({ close() {}, async run(input) {
+    if (!input.beforeSend({ pid: 21, session: 'fixture' })) return { status: 'blocked' }
+    sends.push([input.cwd, input.command, input.argument, input.day])
+    appendFileSync(path, '补写样本\n')
+    return { status: 'completed', reason: 'settled' }
+  } }))
   const daily = dailyScheduler(box, createLead)
   const queue = openActions(dir, operations(dir, box, { daily }))
-  t.after(() => { queue.close(); box.close() })
+  t.after(async () => { await daily.close(); queue.close(); box.close() })
   const agent = await openAgent(dir, box, undefined, queue.model)
   t.after(() => agent.close())
   async function ask(text) {
@@ -280,24 +287,41 @@ test('前台聊天登记、启停计划和立即运行均需确认，按 runs �
   const plans = box.plans.list()
   assert.deepEqual(JSON.parse(await ask('查看每日计划')), plans)
   mkdirSync(join(cwd, '01-daily-日记'))
-  writeFileSync(join(cwd, '01-daily-日记/2026-01-01.md'), 'fixture')
+  writeFileSync(path, '## 日志\n原文样本\n')
   const row = JSON.parse(await ask('现在补写 01-01 的日记'))
   assert.equal(row.status, 'pending')
   assert.equal(row.day, '2026-01-01')
-  assert.match(row.confirmation.impact, /只核实.*不覆盖.*不启动 Pi/)
+  assert.equal(createLead.mock.callCount(), 0)
   assert.deepEqual(JSON.parse(await ask('运行结果如何')), [])
   const receipt = await queue.decide({ id: row.id, approve: true }, true)
   assert.equal(receipt.status, 'done', receipt.result)
+  await t.waitFor(() => assert.equal(daily.busy(), false))
+  assert.deepEqual(sends, [[cwd, run.command, row.day, row.day]])
+  assert.equal(readFileSync(path, 'utf8'), '## 日志\n原文样本\n补写样本\n')
   const runs = JSON.parse(await ask('运行结果如何'))
   assert.deepEqual(runs, box.plans.runs())
   assert.equal(runs.length, 1)
   assert.equal(runs[0].day, row.day)
-  assert.equal(runs[0].status, 'existing')
+  assert.equal(runs[0].argument, run.argument)
+  assert.equal(runs[0].before.state, 'present')
+  assert.notEqual(runs[0].before.logDigest, runs[0].artifact.logDigest)
+  assert.equal(runs[0].invoked, true)
+  assert.equal(runs[0].status, 'completed')
   assert.ok(receipt.result.includes(runs[0].runId))
-  assert.match(receipt.result, /starting|existing/)
+  assert.match(receipt.result, /starting|sending|completed/)
   assert.equal(runs[0].artifact.state, 'present')
-  assert.equal(runs[0].artifact.path, join(cwd, '01-daily-日记/2026-01-01.md'))
-  assert.equal(createLead.mock.callCount(), 0)
+  assert.equal(runs[0].artifact.path, path)
+  assert.equal(runs[0].artifact.logState, 'present')
+  assert.doesNotMatch(JSON.stringify(runs), /原文样本|补写样本/)
+  assert.match(row.confirmation.impact, /模型和工具.*按模板.*原文.*补写/)
+  const description = requests[0].tools.find(tool => tool.function.name === 'propose').function.description
+  assert.match(description, /runNow.*一次.*同日.*按模板.*原文.*补写.*Ctrl\+G/)
+  const again = JSON.parse(await ask('现在补写 01-01 的日记'))
+  assert.notEqual(again.id, row.id)
+  const duplicate = await queue.decide({ id: again.id, approve: true }, true)
+  assert.ok(duplicate.result.includes(runs[0].runId))
+  assert.deepEqual(JSON.parse(await ask('运行结果如何')), runs)
+  assert.equal(sends.length, 1)
   assert.deepEqual(box.plans.list(), plans)
 })
 

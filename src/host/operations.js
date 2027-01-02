@@ -16,7 +16,7 @@ const fields = {
   argument: value => typeof value === 'string',
   runId: value => text(value) && value.length <= 64,
   confirmDate: value => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value),
-  existingOnly: value => typeof value === 'boolean',
+  confirmUpdate: value => value === true,
   confirmPath: value => text(value) && isAbsolute(value),
   event: value => text(value) && value.length <= 256,
   lead: text, body: text, terminal: validAddress, text,
@@ -104,11 +104,14 @@ export function operations(dir, box, { preview = false, link, daily } = {}) {
     recordProject: [['project', 'machine', 'cwd'], p => box.plans.apply(box.plans.prepare({ kind: 'register', ...p }))],
     runs: [[], () => box.plans.runs()],
     runResult: [['runId'], ({ runId }) => box.plans.inspectRun(runId)],
-    runNow: [['project', 'command', 'argument', 'confirmPath', 'confirmDate', 'existingOnly'],
-      ({ confirmPath, confirmDate, existingOnly, ...params }) => {
+    runCheck: [['project', 'command', 'argument'], params => {
+      const check = box.plans.checkRun(params)
+      return { ...check, eligible: check.eligible && !!daily && !daily.busy() }
+    }],
+    runNow: [['project', 'command', 'argument', 'confirmPath', 'confirmDate', 'confirmUpdate'],
+      ({ confirmPath, confirmDate, confirmUpdate, ...params }) => {
         const saved = box.plans.prepare({ kind: 'runNow', ...params })
         if (saved.cwd !== confirmPath || saved.day !== confirmDate) throw invalid('请核对真实路径和完整目标日期')
-        if (existingOnly && !saved.existing) throw invalid('未找到指定日期的日记，未执行')
         if (!daily) throw invalid('调度器未加载')
         return daily.submit(saved)
       }],
@@ -145,7 +148,7 @@ export function operations(dir, box, { preview = false, link, daily } = {}) {
     replies: [['lead'], p => box.replies(p.lead)],
   }))
   function checkPreview(method) {
-    if (preview && ['runNow', 'runResult', 'runs', 'enableDaily', 'disableDaily', 'recordProject', 'retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
+    if (preview && ['runCheck', 'runNow', 'runResult', 'runs', 'enableDaily', 'disableDaily', 'recordProject', 'retry', 'readReport', 'self', 'register', 'adopt', 'discover', 'start', 'send', 'prepare', 'confirm'].includes(method))
       throw new OperationError('forbidden', '预览模式下不能登记项目或调用 Herdr')
   }
   function validate(method, params, keys) {
@@ -170,7 +173,7 @@ export function operations(dir, box, { preview = false, link, daily } = {}) {
       if (error.code === 'inbox_busy' || [5, 13].includes(error.errcode))
         throw new OperationError('inbox_busy', '收件箱繁忙或容量不足，未确认接收，请稍后按原事件号重试')
       if (method === 'reply' && error.code === 'not_pending') throw new OperationError('not_pending', '该编号已不在待决列表')
-      if (error instanceof OperationError || (['report', 'runNow', 'runResult', 'recordProject', 'enableDaily', 'disableDaily'].includes(method) && error.code === 'invalid_input')) throw error
+      if (error instanceof OperationError || (['report', 'runCheck', 'runNow', 'runResult', 'recordProject', 'enableDaily', 'disableDaily'].includes(method) && error.code === 'invalid_input')) throw error
       if (error instanceof ProjectError && error.code === 'outcome_unknown')
         throw new OperationError(error.code, `${error.message}（${error.id}）`)
       if (error instanceof ProjectError) throw invalid(error.message)

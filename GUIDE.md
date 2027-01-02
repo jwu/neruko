@@ -227,14 +227,14 @@ neruko daily-disable 1
 
 可以说「在 work 立即执行 /daily-note 01-03」。按 Ctrl+G 核对目录、日期和命令。短屏时先翻到末页再确认。此处只授权一次，无需开启持续计划。省略日期表示今天，月日按本机当年解析，跨年请写完整日期。当前只允许本机 work 的 `/daily-note`，不支持未来日期或附加指令。
 
-手动请求遇到已有日记只核实并保留，即使文件只含默认开场白也不覆盖。手动请求和每日计划共用当天的运行编号，已有记录就不再调用。同日计划因此跳过，次日仍按原时间执行。已发出的命令不受后来停用计划影响。
+文件已存在也会执行。无论日志只有默认开场白还是已有正文，Pi 都按项目模板在原文上编辑。手动与计划按目标日期去重。执行中、已调用或结果未知时沿用原编号，不再发送。旧 `existing` 只查过文件，仍可重新提议并单独确认。当天已调用后，计划从次日继续。已发出的命令不受后来停用计划影响。
 
-用 `/runs` 或 `neruko runs` 查看最近 20 次记录。用 `neruko run-result <运行编号>` 对照当时的文件证据和当前结果。`existing` 表示只核实已有文件，`placeholder` 表示日志还是默认开场白。`completed` 表示命令回合正常结束并核实日志变化，仍需自行检查内容。旧版本的 completed 只说明回合结束，缺少文件证据时请核对原件。`unverified` 或 `unknown` 时先核对目标文件和回执，不重发。
+用 `/runs` 或 `neruko runs` 查看最近 20 次记录。用 `neruko run-result <运行编号>` 对照当时的文件证据和当前结果。`invoked` 的 true、false、null 分别表示已调用、未调用、无法确认。对照 `before` 与 `artifact` 的摘要判断文件是否变化，`observed` 是复查时的状态。`placeholder` 表示日志还是默认开场白。`completed` 表示命令回合正常结束并核实日志变化，仍需自行检查内容。旧版本的 completed 只说明回合结束，缺少文件证据时请核对原件。`unverified` 或 `unknown` 时先核对目标文件和回执，不重发。
 
-本机命令行需明确确认目标日期和真实目录。下例只核实已有日记，缺失时拒绝执行。移除 `--existing-only` 后，若无文件及运行记录，会授权 Pi 创建日记。
+用 `neruko run-check work /daily-note 01-03` 只读查询。此命令只连接运行中的 Host。`eligible` 为真表示当前可申请，不会创建待决或执行命令。下面的命令会授权 Pi 创建或更新日记，须明确确认目标日期、真实目录和更新权限。旧 `--existing-only` 已失效。
 
 ```sh
-neruko run-now work /daily-note 2027-01-03 --confirm-date 2027-01-03 --confirm-path "$(realpath ~/dev/jwu/work)" --existing-only
+neruko run-now work /daily-note 2027-01-03 --confirm-date 2027-01-03 --confirm-path "$(realpath ~/dev/jwu/work)" --confirm-update
 ```
 
 #### 确认绑定和发信

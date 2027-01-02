@@ -33,7 +33,7 @@ export type Snapshot = Target & {
   bindingVersion?: number
   identity?: string
   checkedOn?: string
-  existing?: boolean
+  mode?: 'execute-v2'
   generation?: string
   createdMs?: number | null
   boundCreatedMs?: number | null

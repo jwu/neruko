@@ -7,7 +7,7 @@ import { createClient } from './client.ts'
 import { observeClient } from './reconnect.js'
 
 // Keep the socket inside a directory that only this OS user can traverse.
-export function endpoint(dir, { pinned, name = 'rpc' } = {}) {
+export function endpoint(dir, { pinned, name = 'rpc', create = true } = {}) {
   if (name !== 'rpc' && name !== 'agents') throw Error('未知的 Host 通信端点')
   if (!process.getuid) throw Error('本机 Host 需要 Unix 域套接字和用户权限检查')
   const home = realpathSync(dir)
@@ -21,8 +21,10 @@ export function endpoint(dir, { pinned, name = 'rpc' } = {}) {
     const key = createHash('sha256').update(home).digest('hex').slice(0, 32)
     base = `/tmp/neruko-${process.getuid()}-${key}`
   }
-  try { mkdirSync(base, { mode: 0o700 }) } catch (error) {
-    if (error.code !== 'EEXIST') throw error
+  if (create) {
+    try { mkdirSync(base, { mode: 0o700 }) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
   }
   const stat = lstatSync(base)
   if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077))
@@ -100,9 +102,9 @@ export function channel(socket, { server = false } = {}) {
   }
 }
 
-export async function connect(dir, { signal, pinned } = {}) {
+export async function connect(dir, { signal, pinned, create } = {}) {
   signal?.throwIfAborted()
-  const socket = createConnection(endpoint(dir, { pinned }))
+  const socket = createConnection(endpoint(dir, { pinned, create }))
   try {
     await once(socket, 'connect', { signal })
     signal?.throwIfAborted()
@@ -114,10 +116,10 @@ export async function connect(dir, { signal, pinned } = {}) {
 }
 
 // Pin before the first attach so recovery cannot follow a retargeted symlink.
-export function localHost(dir) {
+export function localHost(dir, { create = true } = {}) {
   const home = realpathSync(dir)
   const pinned = lstatSync(home, { bigint: true })
-  const dial = signal => connect(home, { signal, pinned })
+  const dial = signal => connect(home, { signal, pinned, create })
   return {
     connect: dial,
     observe(onState, initial) {

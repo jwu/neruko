@@ -39,6 +39,93 @@ function setup(t, initialize) {
   return { ...open(), file, open, snapshot, at, revoke() { revoked = true } }
 }
 
+test('旧 existing 可被计划和手动重新领取，保留快照、回报及领取顺序', t => {
+  const { db, plans, snapshot, at, open } = setup(t, db => db.exec(`CREATE TABLE daily_runs (
+    day TEXT PRIMARY KEY, key TEXT UNIQUE NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+    started INTEGER, pid INTEGER, session TEXT, reported INTEGER NOT NULL DEFAULT 0,
+    source TEXT, argument TEXT, snapshot TEXT, artifact TEXT);
+    INSERT INTO daily_runs(day,key,status,reason,reported,source,argument,snapshot,artifact) VALUES
+      ('2026-03-06','ack','existing','旧',1,'manual','03-06','{"version":5}',NULL),
+      ('2026-03-07','pending','existing','保留',0,'manual','','{"version":6}','{"bytes":9}')`))
+  plans.enable(snapshot)
+  assert.match(plans.list()[0].nextAt, /^2026-03-07/)
+  db.exec('BEGIN IMMEDIATE')
+  assert.ok(plans.manual(snapshot, '2026-03-06', '03-06').job)
+  db.exec('ROLLBACK')
+  assert.equal(db.prepare('SELECT key FROM daily_runs WHERE reported=1').get().key, 'ack')
+  const first = plans.manual(snapshot, '2026-03-06', '03-06').job
+  plans.finish(first, { status: 'blocked', invoked: false })
+  at('2026-03-07T23:50:00')
+  const job = plans.claim()
+  assert.equal(plans.claim(), undefined)
+  const before = { bytes: 9 }, artifact = { bytes: 10 }
+  assert.ok(plans.beforeSend(job, { ...session, before }))
+  db.close()
+  const second = open().plans
+  assert.deepEqual(second.runById(job.key).before, before)
+  assert.equal(second.runById(job.key).invoked, null)
+  assert.ok(second.finish(job, { status: 'failed', invoked: true, artifact }))
+  assert.equal(second.manual(snapshot, job.day, '').run.runId, job.key)
+  assert.deepEqual(second.runs().map(row => row.runId), [job.key, first.key, 'pending', 'ack'])
+  assert.equal(second.savedSnapshot('ack'), '{"version":5}')
+  assert.equal(second.savedSnapshot('pending'), '{"version":6}')
+  assert.equal(second.savedSnapshot('missing'), null)
+  assert.equal(second.runById('pending').invoked, false)
+  assert.equal(second.runById('ack').status, 'existing')
+  assert.deepEqual(second.outbox().map(row => row.key), [first.key, 'pending', job.key])
+  assert.deepEqual(second.outbox()[1].artifact, before)
+  for (const row of [second.runs()[0], second.runById(job.key), second.outbox()[2]]) {
+    assert.deepEqual(row.before, before)
+    assert.deepEqual(row.artifact, artifact)
+    assert.equal(row.invoked, true)
+  }
+  assert.equal(second.ack('ack'), false)
+  assert.equal(second.ack('pending'), true)
+  assert.equal(open().plans.ack('pending'), false)
+})
+
+test('计划未调用时允许显式新请求，保持原计划回执及当日日历上界', t => {
+  const { db, plans, at, snapshot, open } = setup(t)
+  plans.enable(snapshot)
+  at('2026-03-07T23:50:00')
+  const job = plans.claim()
+  plans.finish(job, { status: 'blocked', invoked: false })
+  const retry = plans.manual(snapshot, job.day, '').job
+  assert.notEqual(retry.key, job.key)
+  assert.equal(plans.list()[0].last.status, 'blocked')
+  assert.ok(plans.beforeSend(retry, { ...session, before: { state: 'absent' } }))
+  plans.finish(retry, { status: 'failed', invoked: false })
+  assert.equal(plans.claim(), undefined)
+  assert.equal(plans.available(job.day), true)
+  const next = plans.manual(snapshot, job.day, '').job
+  assert.ok(plans.beforeSend(next, session))
+  plans.finish(next, { status: 'failed', invoked: null })
+  db.close()
+  const second = open().plans
+  assert.equal(second.manual(snapshot, job.day, '').run.runId, next.key)
+  assert.deepEqual(second.runById(retry.key).before, { state: 'absent' })
+  assert.deepEqual(second.outbox().map(row => row.invoked), [false, false, null])
+  assert.equal(second.list()[0].last.status, 'blocked')
+})
+
+test('可用性查询只读，排除忙碌、占用和未退出进程', t => {
+  const { db, plans, snapshot } = setup(t)
+  const day = '2026-03-07'
+  assert.equal(plans.available(day), true)
+  const { job } = plans.manual(snapshot, day, '')
+  assert.equal(plans.available('2026-03-06'), false)
+  assert.equal(plans.occupied(day).key, job.key)
+  plans.beforeSend(job, session)
+  plans.finish(job, { status: 'unknown', invoked: null })
+  const probe = t.mock.method(process, 'kill', () => true)
+  assert.equal(plans.available('2026-03-06'), false)
+  probe.mock.mockImplementation(() => { throw Object.assign(Error(), { code: 'ESRCH' }) })
+  db.exec('PRAGMA query_only=ON')
+  assert.equal(plans.available('2026-03-06'), true)
+  assert.equal(plans.available(day), false)
+  assert.equal(db.prepare('SELECT pid FROM daily_unresolved').get().pid, session.pid)
+})
+
 test('一次性认领和外层事务一起回滚，重开后按同一编号核对快照和回报', t => {
   const { db, plans, snapshot, open } = setup(t)
   const day = '2026-03-06'
@@ -48,7 +135,7 @@ test('一次性认领和外层事务一起回滚，重开后按同一编号核�
   assert.equal(plans.runById(rolled.run.runId), undefined)
   const { job, run } = plans.manual(snapshot, day, '03-06')
   assert.deepEqual(run, { runId: job.key, day, project: 'work', command: '/daily-note', argument: '03-06',
-    source: 'manual', status: 'starting', reason: '' })
+    source: 'manual', status: 'starting', reason: '', invoked: false })
   assert.equal(job.manual, true)
   assert.equal(job.argument, day)
   assert.deepEqual(plans.list(), [])
@@ -56,8 +143,8 @@ test('一次性认领和外层事务一起回滚，重开后按同一编号核�
   const second = open().plans
   assert.deepEqual(second.manual(snapshot, day, day), { run })
   assert.equal(second.beforeSend(job, session), true)
-  assert.equal(second.finish(job, { status: 'unverified' }), true)
-  const terminal = { ...run, status: 'unverified' }
+  assert.equal(second.finish(job, { status: 'unverified', invoked: true }), true)
+  const terminal = { ...run, status: 'unverified', invoked: true }
   assert.deepEqual(second.runs(), [terminal])
   assert.deepEqual(second.manual(snapshot, day, day), { run: terminal })
   assert.equal(second.outbox()[0].runId, job.key)
@@ -107,9 +194,11 @@ for (const condition of ['超时', '回拨', '篡改快照', '变更日期参数
     if (condition === '变更日期参数') job.argument = '03-07'
     if (condition === '撤权') revoke()
     assert.equal(plans.beforeSend(job, session), false)
-    const { run } = plans.manual(snapshot, job.day, '')
-    assert.equal(run.runId, job.key)
+    const run = plans.runById(job.key)
     assert.equal(run.status, 'blocked')
+    assert.equal(run.invoked, false)
+    assert.equal(plans.occupied(job.day), undefined)
+    if (condition !== '撤权') assert.notEqual(plans.manual(snapshot, job.day, '').job.key, job.key)
   })
 }
 
@@ -142,7 +231,8 @@ test('今天手动占用顺延排期，补记按空档合并，旧日手动不�
   at('2026-03-12T10:00:00')
   for (const day of ['2026-03-09', '2026-03-11', '2026-03-12']) {
     const { job } = plans.manual(snapshot, day, day)
-    assert.equal(plans.finish(job, { status: 'existing' }), true)
+    assert.ok(plans.beforeSend(job, session))
+    assert.equal(plans.finish(job, { status: 'completed', invoked: true }), true)
   }
   assert.match(plans.list()[0].nextAt, /^2026-03-13/)
   at('2026-03-12T23:50:00')
@@ -151,7 +241,10 @@ test('今天手动占用顺延排期，补记按空档合并，旧日手动不�
   assert.deepEqual(missed.map(row => row.day), ['2026-03-08', '2026-03-10'])
   assert.match(missed[0].reason, /03-07.*03-08/)
   assert.match(missed[1].reason, /03-10.*03-10/)
-  assert.equal(plans.manual(snapshot, missed[0].day, '03-08').run.runId, missed[0].key)
+  const retry = plans.manual(snapshot, missed[0].day, '03-08').job
+  assert.notEqual(retry.key, missed[0].key)
+  assert.equal(plans.runById(missed[0].key).status, 'missed')
+  plans.finish(retry, { status: 'blocked', invoked: false })
   plans.finish(plans.manual(snapshot, '2026-03-06', '03-06').job, { status: 'existing' })
   at('2026-03-07T23:50:00')
   assert.equal(plans.claim(), undefined)
@@ -166,7 +259,7 @@ test('旧库的计划记录可查，最近二十条按领取顺序返回', t => 
     started INTEGER, pid INTEGER, session TEXT, reported INTEGER NOT NULL DEFAULT 0);
     INSERT INTO daily_runs(day,key,status,reason) VALUES('2026-03-07','old','completed','完成')`))
   const old = { runId: 'old', day: '2026-03-07', project: 'work', command: '/daily-note', argument: '',
-    source: 'scheduled', status: 'completed', reason: '完成' }
+    source: 'scheduled', status: 'completed', reason: '完成', invoked: null }
   assert.deepEqual(plans.manual(snapshot, old.day, ''), { run: old })
   for (let i = 21; i >= 1; i--) {
     const day = `2026-02-${String(i).padStart(2, '0')}`
@@ -272,8 +365,10 @@ test('范围固定，撤权后启用和领取均需复验，停用不依赖原�
 })
 
 for (const mixed of [false, true]) test(`独立线程${mixed ? '手动与计划' : '计划之间'}同时抢占同一日，只有一个连接拿到任务`, async t => {
-  const { plans, snapshot, file } = setup(t)
+  const { db, plans, snapshot, file } = setup(t)
   plans.enable(snapshot)
+  if (mixed) db.exec(`INSERT INTO daily_runs(day,key,status,reason,source)
+    VALUES('2026-03-07','legacy','existing','旧核验','manual')`)
   const source = `
     import { parentPort, workerData } from 'node:worker_threads'
     import { DatabaseSync } from 'node:sqlite'
@@ -298,6 +393,10 @@ for (const mixed of [false, true]) test(`独立线程${mixed ? '手动与计划'
   }))
   const jobs = results.map(result => result.job).filter(Boolean)
   assert.equal(jobs.length, 1)
+  if (mixed) {
+    assert.equal(plans.runById('legacy').invoked, false)
+    assert.deepEqual(plans.outbox().map(row => row.key), ['legacy'])
+  }
   for (const [i, mode] of modes.entries()) if (mode === 'manual') assert.equal(results[i].run.runId, jobs[0].key)
 })
 

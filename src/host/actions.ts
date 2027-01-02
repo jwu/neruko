@@ -30,8 +30,8 @@ type ActionRow = {
 function confirmationFor(snapshot: Snapshot): ReturnType<typeof actionRisk> {
   switch (snapshot.kind) {
     case 'register': return { level: 'popup', reason: '将核对并登记项目位置。', impact: '保留已有登记，不绑定会话，也不启用计划。' }
-    case 'runNow': return { level: 'popup', reason: '仅授权一次，不改变每日计划。',
-      impact: snapshot.existing ? '已有日记，只核实文件，不覆盖，不启动 Pi。' : '允许本机 Pi 调用模型和工具。已有日记只核实，不覆盖。' }
+    case 'runNow': return { level: 'popup', reason: '仅授权一次，同日不重复执行，不改变每日计划。',
+      impact: '本机 Pi 可调用模型和工具，已有日记按模板在原文上补写。' }
     case 'enableDaily': return { level: 'popup', reason: '将启用每日计划。', impact: '此后每天按所示时间自动执行命令，无需逐次确认。' }
     case 'disableDaily': return { level: 'popup', reason: '将停用每日计划。', impact: '停止后续调度，已执行的操作不会撤回。' }
     default: return actionRisk(snapshot.kind, snapshot.text)
@@ -68,7 +68,9 @@ export function openActions(dir: string, execute: Executor) {
     const { id, snapshot, status, result, task, purpose, entry, stopped } = row as ActionRow
     const saved = JSON.parse(snapshot) as Snapshot
     const { kind, project, address, machine, cwd, previous, text } = saved
-    const confirmation = saved.confirmation ?? (status === 'pending' && confirmationFor(saved))
+    const confirmation = status === 'pending' && kind === 'runNow' && saved.mode !== 'execute-v2'
+      ? { level: 'popup' as const, reason: '旧版立即运行提议已失效。', impact: '无法执行，请取消后重新提议。' }
+      : saved.confirmation ?? (status === 'pending' && confirmationFor(saved))
     const details = kind === 'send' ? { kind, text }
       : kind === 'runNow' ? { kind, command: saved.command, argument: saved.argument, day: saved.day }
       : kind === 'enableDaily' ? { kind, time: saved.time, command: saved.command }

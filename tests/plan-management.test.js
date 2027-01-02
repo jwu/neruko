@@ -52,7 +52,7 @@ function sample(t) {
     } }
 }
 
-test('停用计划后启动仍未返回，同日复用原号，异日未占用', async t => {
+test('停用计划后启动仍未返回，不另启同日或异日请求', async t => {
   const f = sample(t)
   await f.setup()
   const wait = Promise.withResolvers()
@@ -62,12 +62,12 @@ test('停用计划后启动仍未返回，同日复用原号，异日未占用',
   } }))
   const execute = operations(f.home, f.box, { daily })
   const run = day => execute('runNow', { project: 'work', command: '/daily-note', argument: day,
-    confirmDate: day, confirmPath: f.cwd, existingOnly: false })
+    confirmDate: day, confirmPath: f.cwd, confirmUpdate: true })
   f.at('2026-04-12T23:50:00')
   const pending = daily.tick()
   await execute('disableDaily', { id: 1 })
   const [first] = f.box.plans.runs()
-  assert.equal((await run(first.day)).runId, first.runId)
+  await assert.rejects(run(first.day), { code: 'invalid_input' })
   await assert.rejects(run('2026-04-11'), { code: 'invalid_input' })
   assert.equal(f.box.plans.runs().length, 1)
   wait.resolve()

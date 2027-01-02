@@ -53,7 +53,7 @@ async function execute(client, command, args, interactive = false, print = conso
   if (command === 'brief' || command === 'status') receipt = await client.call(command)
   else if (command === 'ask') receipt = await client.submit({ text: args.join(' ').trim() })
   else if (interactive) throw Error('未知命令，输入 /help 查看')
-  else throw Error('用法 node neruko.js chat|ask|brief|status|record-project|run-now|run-result|daily-enable|daily-disable|report|report-once|queue|delivery|retry|readReport|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
+  else throw Error('用法 node neruko.js chat|ask|brief|status|record-project|run-check|run-now|run-result|daily-enable|daily-disable|report|report-once|queue|delivery|retry|readReport|inbox|reply|replies|host|stop|serve|watch|' + [...commands.keys()].join('|'))
   if (receipt.empty) return print('没有待你拍板的事。')
   if (!interactive || !process.stdin.isTTY) print((await client.wait(receipt.submissionId)).text)
 }
@@ -339,14 +339,16 @@ export async function runTerminal(client, command = 'chat', args = [], getTheme,
     case 'record-project':
       if (args.length !== 3) throw Error('用法 record-project <项目> <机器> <绝对目录>')
       return show(await client.call('recordProject', { project: args[0], machine: args[1], cwd: args[2] }))
+    case 'run-check':
+      if (args.length < 2 || args.length > 3) throw Error('用法 run-check work /daily-note [日期]')
+      return show(await client.call('runCheck', { project: args[0], command: args[1], argument: args[2] ?? '' }))
     case 'run-now': {
       const [project, command, ...rest] = args
       const argument = rest[0] === '--confirm-date' ? '' : rest.shift()
-      if (![4, 5].includes(rest.length) || rest[0] !== '--confirm-date' || rest[2] !== '--confirm-path' ||
-          (rest.length === 5 && rest[4] !== '--existing-only'))
-        throw Error('用法 run-now work /daily-note [日期] --confirm-date YYYY-MM-DD --confirm-path <真实目录> [--existing-only]')
+      if (rest.length !== 5 || rest[0] !== '--confirm-date' || rest[2] !== '--confirm-path' || rest[4] !== '--confirm-update')
+        throw Error('用法 run-now work /daily-note [日期] --confirm-date YYYY-MM-DD --confirm-path <真实目录> --confirm-update')
       return show(await client.call('runNow', { project, command, argument,
-        confirmDate: rest[1], confirmPath: rest[3], existingOnly: rest.length === 5 }))
+        confirmDate: rest[1], confirmPath: rest[3], confirmUpdate: true }))
     }
     case 'run-result':
       if (args.length !== 1) throw Error('用法 run-result <运行编号>')

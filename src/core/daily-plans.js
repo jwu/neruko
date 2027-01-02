@@ -76,18 +76,32 @@ export function dailyPlans(db, verify, clock = Date.now) {
       ALTER TABLE daily_runs ADD COLUMN argument TEXT NOT NULL DEFAULT '';
       ALTER TABLE daily_runs ADD COLUMN snapshot TEXT;
       ALTER TABLE daily_runs ADD COLUMN artifact TEXT`)
+    if (!columns.some(column => column.name === 'invoked')) db.exec(`
+      ALTER TABLE daily_runs ADD COLUMN before TEXT;
+      ALTER TABLE daily_runs ADD COLUMN invoked INTEGER;
+      UPDATE daily_runs SET invoked=0 WHERE status IN ('starting','existing','blocked','missed')`)
+    db.exec(`CREATE TABLE IF NOT EXISTS daily_run_archive AS SELECT rowid AS seq,* FROM daily_runs WHERE 0;
+      CREATE UNIQUE INDEX IF NOT EXISTS daily_archive_key ON daily_run_archive(key);
+      CREATE UNIQUE INDEX IF NOT EXISTS daily_archive_seq ON daily_run_archive(seq)`)
   }, true)
 
   const load = () => db.prepare('SELECT * FROM daily_plan').get()
-  const occupied = day => db.prepare('SELECT key FROM daily_runs WHERE day=?').get(day)
-  const fields = `key AS runId,day,'work' AS project,'/daily-note' AS command,argument,source,status,reason,artifact`
-  function view({ artifact, ...row }) {
+  const history = '(SELECT rowid AS seq,* FROM daily_runs UNION ALL SELECT * FROM daily_run_archive)'
+  // Legacy existing rows can also come from an older writer after migration.
+  const reusable = `(status='existing' OR (status IN ('blocked','missed','failed') AND invoked IS 0))`
+  const occupied = day => db.prepare(`SELECT key FROM daily_runs WHERE day=? AND NOT ${reusable}`).get(day)
+  const available = day => !occupied(day) && !active() && !unresolved(false)
+  const savedSnapshot = key => db.prepare(`SELECT snapshot FROM ${history} WHERE key=?`).get(key)?.snapshot ?? null
+  const fields = `key AS runId,day,'work' AS project,'/daily-note' AS command,argument,source,status,reason,before,artifact,invoked`
+  function view({ before, artifact, invoked, ...row }) {
+    if (before) row.before = JSON.parse(before)
     if (artifact) row.artifact = JSON.parse(artifact)
+    row.invoked = row.status === 'existing' ? false : invoked === null ? null : Boolean(invoked)
     return row
   }
-  const runs = () => db.prepare(`SELECT ${fields} FROM daily_runs ORDER BY rowid DESC LIMIT 20`).all().map(view)
+  const runs = () => db.prepare(`SELECT ${fields} FROM ${history} ORDER BY seq DESC LIMIT 20`).all().map(view)
   function runById(runId) {
-    const row = db.prepare(`SELECT ${fields} FROM daily_runs WHERE key=?`).get(runId)
+    const row = db.prepare(`SELECT ${fields} FROM ${history} WHERE key=?`).get(runId)
     return row && view(row)
   }
   const generation = () => String(load()?.generation ?? 0)
@@ -97,7 +111,8 @@ export function dailyPlans(db, verify, clock = Date.now) {
     const plan = load()
     if (!plan) return []
     const { project, machine, cwd, time, command } = JSON.parse(plan.snapshot)
-    const last = db.prepare('SELECT day,status,reason FROM daily_runs WHERE day=?').get(plan.last_day)
+    const last = db.prepare(`SELECT day,status,reason FROM ${history} WHERE day=? AND source='scheduled'
+      ORDER BY seq DESC LIMIT 1`).get(plan.last_day)
     const run = active(), enabled = plan.enabled_at !== null
     return [{ id: plan.id, project, machine, cwd, time, command, enabled,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -137,11 +152,20 @@ export function dailyPlans(db, verify, clock = Date.now) {
     }, true)
   }
 
-  // The terminal row is also the outbox item. Acknowledgement never frees its date.
+  // Preserve the original claim order even when replacing the latest row for a date.
+  function reserve(day) {
+    const { seq } = db.prepare(`SELECT max(coalesce((SELECT max(rowid) FROM daily_runs),0),
+      coalesce((SELECT max(seq) FROM daily_run_archive),0))+1 AS seq`).get()
+    const archived = db.prepare(`INSERT INTO daily_run_archive SELECT rowid,* FROM daily_runs
+      WHERE day=? AND ${reusable}`).run(day)
+    if (archived.changes) db.prepare('DELETE FROM daily_runs WHERE day=?').run(day)
+    return seq
+  }
+
   function record(day, status, reason, started = null) {
-    const key = randomUUID()
-    db.prepare('INSERT INTO daily_runs(day,key,status,reason,started) VALUES(?,?,?,?,?)')
-      .run(day, key, status, reason, started)
+    const key = randomUUID(), seq = reserve(day)
+    db.prepare('INSERT INTO daily_runs(rowid,day,key,status,reason,started,invoked) VALUES(?,?,?,?,?,?,0)')
+      .run(seq, day, key, status, reason, started)
     db.prepare('UPDATE daily_plan SET through=?,last_day=?').run(day, day)
     return key
   }
@@ -156,16 +180,17 @@ export function dailyPlans(db, verify, clock = Date.now) {
       if (active() || unresolved())
         throw Object.assign(Error('上一轮仍在执行或未确认退出'), { code: 'invalid_input' })
       const saved = checked(snapshot, verify), key = randomUUID()
-      db.prepare(`INSERT INTO daily_runs(day,key,status,reason,started,source,argument,snapshot)
-        VALUES(?,?,'starting','',?,'manual',?,?)`).run(day, key, started, argument, JSON.stringify(saved))
+      const seq = reserve(day)
+      db.prepare(`INSERT INTO daily_runs(rowid,day,key,status,reason,started,source,argument,snapshot,invoked)
+        VALUES(?,?,?,'starting','',?,'manual',?,?,0)`).run(seq, day, key, started, argument, JSON.stringify(saved))
       const job = { id: 1, key, day, cwd: saved.cwd, command: saved.command, snapshot: saved, manual: true, argument: day }
       return { job, run: runById(key) }
     }, true)
   }
 
-  function close(run, status, reason, artifact) {
-    db.prepare('UPDATE daily_runs SET status=?,reason=?,artifact=? WHERE key=?')
-      .run(status, reason, artifact ? JSON.stringify(artifact) : null, run.key)
+  function close(run, status, reason, artifact, invoked = ['blocked', 'existing'].includes(status) ? false : null) {
+    db.prepare('UPDATE daily_runs SET status=?,reason=?,artifact=?,invoked=? WHERE key=?')
+      .run(status, reason, artifact ? JSON.stringify(artifact) : null, invoked === null ? null : Number(invoked), run.key)
     if (run.source === 'scheduled') db.prepare('UPDATE daily_plan SET last_day=?').run(run.day)
     if (status === 'unknown') {
       if (run.pid) db.prepare('INSERT OR IGNORE INTO daily_unresolved VALUES(?)').run(run.pid)
@@ -174,11 +199,11 @@ export function dailyPlans(db, verify, clock = Date.now) {
   }
 
   // Signal 0 only probes existence. A reused PID or permission error must block, never authorize.
-  function unresolved() {
+  function unresolved(cleanup = true) {
     for (const { pid } of db.prepare('SELECT pid FROM daily_unresolved').all()) {
       try { process.kill(pid, 0); return true } catch (error) {
         if (error.code !== 'ESRCH') return true
-        db.prepare('DELETE FROM daily_unresolved WHERE pid=?').run(pid)
+        if (cleanup) db.prepare('DELETE FROM daily_unresolved WHERE pid=?').run(pid)
       }
     }
     return false
@@ -186,11 +211,12 @@ export function dailyPlans(db, verify, clock = Date.now) {
 
   // Only scheduling advances the calendar. Split missed ranges around occupied dates.
   function advance(first, end) {
-    const taken = db.prepare('SELECT day FROM daily_runs WHERE day BETWEEN ? AND ? ORDER BY day').all(first, end)
+    const dates = db.prepare(`SELECT day FROM daily_runs WHERE day BETWEEN ? AND ?
+      AND NOT ${reusable} ORDER BY day`).all(first, end)
     function miss(last) {
       if (first <= last) record(last, 'missed', `已错过 ${first} 至 ${last} 的计划，未补跑`)
     }
-    for (const { day } of taken) {
+    for (const { day } of dates) {
       miss(shift(day, -1))
       first = shift(day, 1)
     }
@@ -232,7 +258,7 @@ export function dailyPlans(db, verify, clock = Date.now) {
     return run && job.id === 1 && job.key === run.key && job.day === run.day
   }
 
-  function beforeSend(job, { pid, session }) {
+  function beforeSend(job, { pid, session, before }) {
     let started, manualRun
     function timely() {
       const now = new Date(clock())
@@ -260,7 +286,8 @@ export function dailyPlans(db, verify, clock = Date.now) {
         close(run, 'blocked', reason)
         return false
       }
-      db.prepare("UPDATE daily_runs SET status='sending',pid=?,session=? WHERE key=?").run(pid, session, run.key)
+      db.prepare("UPDATE daily_runs SET status='sending',pid=?,session=?,before=?,invoked=NULL WHERE key=?")
+        .run(pid, session, before ? JSON.stringify(before) : null, run.key)
       return true
     })
     if (!reserved || timely()) return reserved
@@ -268,12 +295,13 @@ export function dailyPlans(db, verify, clock = Date.now) {
     return false
   }
 
-  function finish(job, { status, reason = '', artifact }) {
+  function finish(job, { status, reason = '', artifact, invoked }) {
     return atomic(() => {
       const run = active()
       if (!matches(job, run) || !['completed', 'existing', 'unverified', 'blocked', 'failed', 'unknown'].includes(status) ||
+        ![undefined, null, true, false].includes(invoked) ||
         (['completed', 'unverified'].includes(status) && run.status !== 'sending')) return false
-      close(run, status, reason, artifact)
+      close(run, status, reason, artifact, invoked)
       return true
     })
   }
@@ -287,9 +315,17 @@ export function dailyPlans(db, verify, clock = Date.now) {
     })
   }
 
-  const outbox = () => db.prepare(`SELECT key,key AS runId,source,'work' AS project,day,status,reason FROM daily_runs
-    WHERE reported=0 AND status NOT IN ('starting','sending') ORDER BY day LIMIT 8`).all().map(row => ({ ...row }))
-  const ack = key => db.prepare(`UPDATE daily_runs SET reported=1 WHERE key=? AND reported=0
-    AND status NOT IN ('starting','sending')`).run(key).changes === 1
-  return { enable, disable, generation, list, claim, manual, runs, runById, beforeSend, finish, recover, outbox, ack }
+  const outbox = () => db.prepare(`SELECT key,key AS runId,source,'work' AS project,day,status,reason,before,artifact,invoked
+    FROM ${history} WHERE reported=0 AND status NOT IN ('starting','sending') ORDER BY day,seq LIMIT 8`).all().map(view)
+  function ack(key) {
+    return atomic(() => {
+      for (const table of ['daily_runs', 'daily_run_archive']) {
+        if (db.prepare(`UPDATE ${table} SET reported=1 WHERE key=? AND reported=0
+          AND status NOT IN ('starting','sending')`).run(key).changes) return true
+      }
+      return false
+    }, true)
+  }
+  return { enable, disable, generation, list, claim, manual, runs, runById, beforeSend, finish, recover, outbox, ack,
+    occupied, available, savedSnapshot }
 }

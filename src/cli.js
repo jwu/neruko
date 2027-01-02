@@ -53,6 +53,14 @@ async function main() {
     const session = await terminalSession(onState => host.observe(onState))
     return runTerminal(session, command, args.slice(1), () => terminalTheme(dir), '', update)
   }
+  if (command === 'run-check') {
+    let client
+    try { client = await localHost(dir, { create: false }).connect() } catch (error) {
+      if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw Error('此目录没有运行中的 Host')
+      throw error
+    }
+    try { return await runTerminal(client, command, args) } finally { client.close() }
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (command === 'host') {
     const { runHost } = await import('./host/server.js')

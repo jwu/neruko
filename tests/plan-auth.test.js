@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { inbox } from '../src/core/inbox.js'
 import { openActions } from '../src/host/actions.ts'
@@ -20,7 +21,7 @@ function fixture(t) {
   const execute = {
     prepare(input) {
       const base = { ...register, kind: input.kind, address: '', bindingVersion: 1, identity: 'private', previous: null }
-      if (input.kind === 'runNow') return { ...base, ...input, day: '2026-01-02', checkedOn: '2026-01-03', existing: false }
+      if (input.kind === 'runNow') return { ...base, ...input, day: '2026-01-02', checkedOn: '2026-01-03', mode: 'execute-v2' }
       if (input.kind === 'register') return { ...base, ...input }
       return { ...base, time: enable.time, command: enable.command, generation,
         ...(input.id && { planId: input.id }), previous: { name: 'work', machine: 'local', cwd: '/fixture', address: null } }
@@ -39,7 +40,7 @@ function fixture(t) {
     queue.model.begin(requestId)
     return { id, requestId }
   }
-  return { calls, turn, execute, get queue() { return queue }, propose: (input, id) => queue.model.propose(input, turn(id)),
+  return { dir, calls, turn, execute, get queue() { return queue }, propose: (input, id) => queue.model.propose(input, turn(id)),
     reopen() { queue.close(); queue = openActions(dir, execute) }, change() { generation = 'second' } }
 }
 
@@ -75,6 +76,25 @@ test('登记和每日计划只凭待确认快照执行，重开、重放和并�
   }
 })
 
+test('重开后旧核实提议不能复用为补写授权，只有新提议可跨轮合并', async t => {
+  const f = fixture(t)
+  const old = await f.propose(run, 1)
+  const db = new DatabaseSync(join(f.dir, 'inbox.sqlite'))
+  try {
+    db.prepare(`UPDATE action_requests SET snapshot=json_set(json_remove(snapshot,'$.mode'),
+      '$.existing',json('true'),'$.confirmation.impact','已有日记，只核实文件，不覆盖，不启动 Pi。') WHERE id=?`).run(old.id)
+  } finally { db.close() }
+  f.reopen()
+  const replay = await f.propose(run, 1)
+  assert.equal(replay.id, old.id)
+  assert.match(replay.confirmation.reason, /失效/)
+  const fresh = await f.propose(run, 2)
+  assert.notEqual(fresh.id, old.id)
+  assert.match(fresh.confirmation.impact, /补写/)
+  assert.equal((await f.propose(run, 3)).id, fresh.id)
+  assert.deepEqual(f.calls, [])
+})
+
 test('短屏未展示完整日期和命令前，Enter 只能翻页', async t => {
   const f = fixture(t)
   const row = await f.propose(run, 1)
@@ -86,7 +106,7 @@ test('短屏未展示完整日期和命令前，Enter 只能翻页', async t => 
     ui.overlay(lines, 90, 6)
     return lines.join('\n')
   }
-  assert.match(render(), /翻页 Enter/)
+  assert.match(render(), /一次.*同日[\s\S]*按模板.*原文.*补写[\s\S]*翻页 Enter/)
   ui.key('\r')
   assert.equal(decide.mock.callCount(), 0)
   assert.match(render(), /2026-01-02/)
@@ -117,7 +137,7 @@ test('立即运行只授权快照中的日期，旧接口和重放不能执行',
   const lines = []
   ui.overlay(lines, 90, 24)
   const frame = lines.join('\n')
-  for (const field of ['work', '/fixture', '立即运行', '2026-01-02', '/daily-note 2026-01-02', '（01-02）', '一次', '模型和工具', '不覆盖'])
+  for (const field of ['work', '/fixture', '立即运行', '2026-01-02', '/daily-note 2026-01-02', '（01-02）', '一次', '同日', '不重复', '模型和工具', '按模板', '原文', '补写'])
     assert.ok(frame.includes(field), frame)
   assert.doesNotMatch(frame, /23:50/)
   ui.key('\r')
@@ -126,7 +146,8 @@ test('立即运行只授权快照中的日期，旧接口和重放不能执行',
   assert.equal(f.calls.length, 1)
   assert.equal(f.calls[0].day, row.day)
   assert.equal(f.calls[0].checkedOn, '2026-01-03')
-  assert.equal(f.calls[0].existing, false)
+  assert.equal(f.calls[0].mode, 'execute-v2')
+  assert.ok(!('existing' in f.calls[0]))
 })
 
 test('同轮调查互斥，跨轮只合并同一目录、计划编号和代次', async t => {
